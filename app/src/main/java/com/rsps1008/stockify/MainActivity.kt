@@ -176,7 +176,7 @@ fun MainScreen(
     settingsDataStore: SettingsDataStore
 ) {
     val lastShownUpdateVersion by settingsDataStore.lastUpdateHighlightsVersionFlow
-        .collectAsState(initial = BuildConfig.VERSION_NAME)
+        .collectAsState(initial = UPDATE_HIGHLIGHTS_VERSION)
     val coroutineScope = rememberCoroutineScope()
     var updateHighlightsDismissedForSession by rememberSaveable { mutableStateOf(false) }
     val navBackStackEntry by navController.currentBackStackEntryAsState()

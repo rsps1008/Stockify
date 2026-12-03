@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -25,7 +25,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal const val UPDATE_HIGHLIGHTS_VERSION = "1.7.2"
+internal const val UPDATE_HIGHLIGHTS_VERSION = "1.7.5"
 
 internal fun shouldShowUpdateHighlights(
     currentVersion: String,
@@ -56,12 +56,12 @@ fun UpdateHighlightsDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "雲端備份更省心",
+                    text = "1.7.5 更新重點",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "重要資料備份與還原更方便。",
+                    text = "帳戶管理與個股資訊更方便。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -70,14 +70,14 @@ fun UpdateHighlightsDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 UpdateHighlightCard(
-                    icon = Icons.Filled.Backup,
-                    title = "離開 App 後自動備份",
-                    description = "可設定每 1 天、3 天或 1 週嘗試備份，讓重要資料更方便保存。"
+                    icon = Icons.Filled.AccountBalance,
+                    title = "帳戶排序",
+                    description = "在帳戶管理中拖曳調整順序，帳戶備份也會保存排序。"
                 )
                 UpdateHighlightCard(
-                    icon = Icons.Filled.Restore,
-                    title = "備份與還原更安心",
-                    description = "覆蓋雲端資料前會先提醒；還原時可選擇要使用的備份。"
+                    icon = Icons.Filled.PieChart,
+                    title = "個股市值與成本切換",
+                    description = "在個股明細點選持股市值或成本，即可查看目前帳戶範圍的金額。"
                 )
             }
         },

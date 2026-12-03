@@ -21,9 +21,9 @@ class UpdateHighlightsDialogTest {
 
     @Test
     fun laterReleaseShowsMissedHighlightButNotDismissedHighlight() {
-        assertTrue(shouldShowUpdateHighlights("1.7.3", null))
-        assertTrue(shouldShowUpdateHighlights("1.7.3", "1.7.1"))
-        assertFalse(shouldShowUpdateHighlights("1.7.3", UPDATE_HIGHLIGHTS_VERSION))
-        assertFalse(shouldShowUpdateHighlights("1.7.1", null))
+        assertTrue(shouldShowUpdateHighlights("1.7.6", null))
+        assertTrue(shouldShowUpdateHighlights("1.7.6", "1.7.2"))
+        assertFalse(shouldShowUpdateHighlights("1.7.6", UPDATE_HIGHLIGHTS_VERSION))
+        assertFalse(shouldShowUpdateHighlights("1.7.4", null))
     }
 }
