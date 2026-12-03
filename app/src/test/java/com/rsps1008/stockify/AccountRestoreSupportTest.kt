@@ -98,7 +98,8 @@ class AccountRestoreSupportTest {
                     name = "長期投資",
                     feeDiscount = 0.18,
                     minFeeRegular = 2,
-                    minFeeOddLot = 3
+                    minFeeOddLot = 3,
+                    sortOrder = 0
                 )
             )
         )
@@ -111,6 +112,8 @@ class AccountRestoreSupportTest {
         assertEquals(0.18, restoredCurrent.feeDiscount ?: -1.0, 0.0)
         assertEquals(2, restoredCurrent.minFeeRegular)
         assertEquals(3, restoredCurrent.minFeeOddLot)
+        assertEquals(0, restoredCurrent.sortOrder)
+        assertEquals(null, restoredLegacy.sortOrder)
         assertEquals(null, restoredLegacy.feeDiscount)
     }
 }

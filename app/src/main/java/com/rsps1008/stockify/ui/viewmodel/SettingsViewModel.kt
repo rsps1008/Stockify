@@ -877,6 +877,13 @@ class SettingsViewModel(
         }
     }
 
+    private suspend fun replaceRestoredAccounts(accounts: List<Account>) {
+        val missing = stockDao.getTransactionAccountIds().toSet() - accounts.map { it.id }.toSet()
+        require(missing.isEmpty()) { "帳戶備份缺少現有交易使用的帳戶：${missing.sorted().joinToString()}，已取消還原" }
+        stockDao.deleteAllAccounts()
+        stockDao.replaceAccounts(accounts)
+    }
+
     fun importAccounts(uri: Uri) {
         viewModelScope.launch {
             _isLoading.value = true
@@ -890,8 +897,10 @@ class SettingsViewModel(
                     Json.decodeFromString<List<Account>>(content.toString(Charsets.UTF_8))
                 )
                 appDatabase.withTransaction {
-                    stockDao.replaceAccounts(accounts)
+                    replaceRestoredAccounts(accounts)
                 }
+                val activeId = settingsDataStore.activeAccountIdFlow.first()
+                settingsDataStore.setActiveAccountId(resolvedActiveAccountId(activeId, accounts))
                 _message.value = "本地帳戶設定還原成功，共 ${accounts.size} 個帳戶"
             } catch (e: CancellationException) {
                 throw e
@@ -1652,8 +1661,6 @@ class SettingsViewModel(
         val refreshedStockCodes = appDatabase.withTransaction {
             if (deleteOldData) {
                 deleteAllData(restoredAccounts)
-            } else if (restoredAccounts.isNotEmpty()) {
-                stockDao.replaceAccounts(restoredAccounts)
             }
 
             writeImportedTransactions(
@@ -1663,11 +1670,15 @@ class SettingsViewModel(
                 } else {
                     canonicalTransactions.map { StockKey(it.market, it.stockCode) }
                 }
-            )
+            ).also {
+                if (restoredAccounts.isNotEmpty()) {
+                    replaceRestoredAccounts(restoredAccounts)
+                }
+            }
         }
 
         applyHoldingsOrderBackup(restoredOrder)
-        if (deleteOldData) {
+        if (deleteOldData || restoredAccounts.isNotEmpty()) {
             val activeAccountId = settingsDataStore.activeAccountIdFlow.first()
             settingsDataStore.setActiveAccountId(
                 resolvedActiveAccountId(activeAccountId, accountsForReplacementRestore(restoredAccounts))

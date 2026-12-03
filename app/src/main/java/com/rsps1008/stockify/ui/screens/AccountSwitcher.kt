@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Wallet
 import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material3.AlertDialog
@@ -40,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rsps1008.stockify.data.Account
 import java.util.Locale
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,6 +68,7 @@ fun AccountSwitcherBadge(
     onAddAccount: (String) -> Unit,
     onRenameAccount: (Account, String) -> Unit,
     onDeleteAccount: (Account) -> Unit,
+    onReorderAccounts: (List<Int>) -> Unit,
     sharedFeeDiscount: Double,
     sharedMinFeeRegular: Int,
     sharedMinFeeOddLot: Int,
@@ -126,6 +132,7 @@ fun AccountSwitcherBadge(
             onAddAccount = onAddAccount,
             onRenameAccount = onRenameAccount,
             onDeleteAccount = onDeleteAccount,
+            onReorderAccounts = onReorderAccounts,
             sharedFeeDiscount = sharedFeeDiscount,
             sharedMinFeeRegular = sharedMinFeeRegular,
             sharedMinFeeOddLot = sharedMinFeeOddLot,
@@ -144,12 +151,26 @@ fun AccountSwitcherSheet(
     onAddAccount: (String) -> Unit,
     onRenameAccount: (Account, String) -> Unit,
     onDeleteAccount: (Account) -> Unit,
+    onReorderAccounts: (List<Int>) -> Unit,
     sharedFeeDiscount: Double,
     sharedMinFeeRegular: Int,
     sharedMinFeeOddLot: Int,
     onSetAccountFeeSettings: (Account, Double?, Int?, Int?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var orderedAccounts by remember { mutableStateOf(accounts) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(accounts) {
+        if (!dragging) orderedAccounts = accounts
+    }
+    val listState = rememberLazyListState()
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        val fromIndex = orderedAccounts.indexOfFirst { it.id == from.key }
+        val toIndex = orderedAccounts.indexOfFirst { it.id == to.key }
+        if (fromIndex >= 0 && toIndex >= 0) {
+            orderedAccounts = orderedAccounts.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
+        }
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isManageMode by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -203,7 +224,7 @@ fun AccountSwitcherSheet(
                     )
                     Text(
                         text = if (isManageMode) {
-                            "重新命名或刪除帳戶"
+                            "拖曳排序、重新命名或刪除帳戶"
                         } else {
                             "目前顯示：$activeAccountName"
                         },
@@ -222,7 +243,8 @@ fun AccountSwitcherSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                state = listState
             ) {
                 if (!isManageMode) {
                     item {
@@ -240,7 +262,8 @@ fun AccountSwitcherSheet(
                     }
                 }
 
-                items(accounts, key = { it.id }) { account ->
+                items(orderedAccounts, key = { it.id }) { account ->
+                    ReorderableItem(reorderState, key = account.id, enabled = isManageMode) { _ ->
                     AccountItemRow(
                         name = account.name,
                         subtitle = "${if (account.id == 1) "主要帳戶" else "投資帳戶"}・折數 ${account.feeDiscount?.let { formatFeeDiscount(it) } ?: "共用 ${formatFeeDiscount(sharedFeeDiscount)}"}・整股 ${account.minFeeRegular ?: "共用 $sharedMinFeeRegular"} 元・零股 ${account.minFeeOddLot ?: "共用 $sharedMinFeeOddLot"} 元",
@@ -250,8 +273,12 @@ fun AccountSwitcherSheet(
                         onRename = { showRenameDialog = account },
                         onDelete = { showDeleteDialog = account },
                         onEditFeeDiscount = { showFeeDiscountDialog = account },
-                        isSystemAccount = account.id == 1
+                        isSystemAccount = account.id == 1,
+                        dragHandle = if (isManageMode) {
+                            { Icon(Icons.Default.DragHandle, contentDescription = "拖曳排序", modifier = Modifier.longPressDraggableHandle(onDragStarted = { dragging = true }, onDragStopped = { onReorderAccounts(orderedAccounts.map { it.id }); dragging = false }).size(28.dp)) }
+                        } else null
                     )
+                    }
                 }
             }
 
@@ -456,7 +483,8 @@ fun AccountItemRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onEditFeeDiscount: () -> Unit,
-    isSystemAccount: Boolean
+    isSystemAccount: Boolean,
+    dragHandle: (@Composable () -> Unit)? = null
 ) {
     val selectedColor = MaterialTheme.colorScheme.primaryContainer
     val selectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -483,6 +511,10 @@ fun AccountItemRow(
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (dragHandle != null) {
+                dragHandle()
+                Spacer(modifier = Modifier.width(8.dp))
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (isSelected) {

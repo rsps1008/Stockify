@@ -16,5 +16,6 @@ data class Account(
     /** Null means this account uses the shared regular-lot minimum fee. */
     val minFeeRegular: Int? = null,
     /** Null means this account uses the shared odd-lot minimum fee. */
-    val minFeeOddLot: Int? = null
+    val minFeeOddLot: Int? = null,
+    val sortOrder: Int? = null
 )

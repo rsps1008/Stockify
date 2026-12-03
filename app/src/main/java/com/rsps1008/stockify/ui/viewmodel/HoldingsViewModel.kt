@@ -278,6 +278,14 @@ class HoldingsViewModel(
         }
     }
 
+    fun reorderAccounts(ids: List<Int>) {
+        viewModelScope.launch {
+            appDatabase.withTransaction {
+                ids.forEachIndexed { index, id -> stockDao.updateAccountSortOrder(id, index) }
+            }
+        }
+    }
+
     fun deleteAccount(account: Account) {
         val accountId = account.id
         viewModelScope.launch {

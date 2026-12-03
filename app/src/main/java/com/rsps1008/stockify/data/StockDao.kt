@@ -227,8 +227,14 @@ interface StockDao {
     @Delete
     suspend fun deleteAccount(account: Account)
 
-    @Query("SELECT * FROM accounts ORDER BY id ASC")
+    @Query("SELECT * FROM accounts ORDER BY sortOrder IS NULL, sortOrder ASC, id ASC")
     fun getAllAccountsFlow(): Flow<List<Account>>
+
+    @Query("UPDATE accounts SET sortOrder = :position WHERE id = :accountId")
+    suspend fun updateAccountSortOrder(accountId: Int, position: Int)
+
+    @Query("SELECT DISTINCT 帳戶ID FROM stock_transactions")
+    suspend fun getTransactionAccountIds(): List<Int>
 
     @Query("SELECT * FROM accounts WHERE id = :accountId LIMIT 1")
     suspend fun getAccountById(accountId: Int): Account?
