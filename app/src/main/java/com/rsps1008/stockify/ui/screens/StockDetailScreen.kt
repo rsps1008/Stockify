@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,6 +60,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
@@ -253,6 +258,7 @@ private fun StockDetailSummary(
     holdingInfo: HoldingInfo,
     onYahooClick: () -> Unit
 ) {
+    var showMarketValue by remember { mutableStateOf(true) }
     val totalPlColor = if (holdingInfo.totalPL >= 0) StockifyAppTheme.stockColors.gain else StockifyAppTheme.stockColors.loss
     val positionDailyPL = holdingInfo.dailyChange * (holdingInfo.shares - holdingInfo.shortOutstandingShares)
     val dailyPlColor = if (positionDailyPL >= 0) StockifyAppTheme.stockColors.gain else StockifyAppTheme.stockColors.loss
@@ -309,10 +315,17 @@ private fun StockDetailSummary(
                             style = MaterialTheme.typography.bodyLarge
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = "持股市值", style = MaterialTheme.typography.bodySmall)
+                    Column(modifier = Modifier.weight(1f).clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showMarketValue = !showMarketValue }) {
+                        Text(text = buildAnnotatedString {
+                            withStyle(SpanStyle(fontWeight = if (showMarketValue) FontWeight.Bold else FontWeight.Normal)) { append("持股市值") }
+                            append("/")
+                            withStyle(SpanStyle(fontWeight = if (!showMarketValue) FontWeight.Bold else FontWeight.Normal)) { append("成本") }
+                        }, style = MaterialTheme.typography.bodySmall)
                         Text(
-                            text = formatMarketAmount(holdingInfo.marketValue, holdingInfo.stock.market),
+                            text = formatMarketAmount(if (showMarketValue) holdingInfo.marketValue else holdingInfo.averageCost * holdingInfo.shares, holdingInfo.stock.market),
                             style = MaterialTheme.typography.bodyLarge
                         )
                     }
