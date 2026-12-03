@@ -184,12 +184,13 @@ fun MainScreen(
     val isAddTransactionScreen = currentDestination?.hierarchy?.any {
         it.route == Screen.AddTransaction.route
     } == true
+    val isStockRecordTransfer = currentDestination?.route == Screen.StockRecordTransfer.route
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (!isAddTransactionScreen) {
+            if (!isAddTransactionScreen && !isStockRecordTransfer) {
                 BottomAppBar(
                     actions = {
                         Row(

@@ -240,6 +240,7 @@ class ProfitLossBreakdownSupportTest {
             unrealizedProfitLoss = 500.0,
             realizedCost = 10_000.0,
             unrealizedCost = 4_000.0,
+            remainingLongCost = 4_000.0,
             soldShares = 100.0,
             coveredShortShares = 0.0,
             realizedBuyAverage = 100.0,

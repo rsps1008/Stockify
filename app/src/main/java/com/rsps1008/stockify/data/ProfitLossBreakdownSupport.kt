@@ -10,6 +10,7 @@ data class ProfitLossBreakdown(
     val unrealizedProfitLoss: Double,
     val realizedCost: Double,
     val unrealizedCost: Double,
+    val remainingLongCost: Double,
     val soldShares: Double,
     val coveredShortShares: Double,
     val realizedBuyAverage: Double,
@@ -37,8 +38,6 @@ data class ProfitLossBreakdown(
  * never change the portfolio total.
  */
 object ProfitLossBreakdownSupport {
-    private data class PositionKey(val market: String, val stockCode: String, val accountId: Int)
-
     private data class LongState(
         var shares: Double = 0.0,
         var cost: Double = 0.0
@@ -52,6 +51,7 @@ object ProfitLossBreakdownSupport {
     )
 
     private data class ShortLotState(
+        val replayKey: TransactionReplayKey,
         var originalShares: Double,
         var remainingShares: Double,
         val originalPrincipal: Double,
@@ -71,7 +71,8 @@ object ProfitLossBreakdownSupport {
         includeDividendIncome: Boolean = true
     ): ProfitLossBreakdown {
         val orderedTransactions = HoldingCalculationSupport.transactionsAtOrBefore(transactions, valuationDate)
-        val longStates = mutableMapOf<PositionKey, LongState>()
+        val longStates = mutableMapOf<TransactionReplayKey, LongState>()
+        val replayGroups = TransactionReplayGroups()
         val shortLots = linkedMapOf<ShortLotKey, ShortLotState>()
         val denominator = if (marginDayCount == 360) 360 else 365
 
@@ -96,9 +97,15 @@ object ProfitLossBreakdownSupport {
         orderedTransactions.forEach { transaction ->
             shortLots.values.forEach { accrueShortFee(it, transaction.date) }
 
-            val positionKey = transaction.positionKey()
+            val positionKey = replayGroups.key(transaction)
             val longState = longStates.getOrPut(positionKey) { LongState() }
             when (transaction.type) {
+                ACCOUNT_MERGE_TYPE -> replayGroups.merge(transaction)?.let { (source, _) ->
+                    longStates.remove(source)?.let {
+                        longState.shares += it.shares
+                        longState.cost += it.cost
+                    }
+                }
                 "買進", "融資買進" -> {
                     longState.shares += transaction.buyShares.coerceAtLeast(0.0)
                     longState.cost += transaction.expense
@@ -164,8 +171,8 @@ object ProfitLossBreakdownSupport {
                         else -> HoldingCalculationSupport.capitalReductionShareFactor(transaction)
                     }
                     if (factor > 0.0 && factor != 1.0) {
-                        shortLots.forEach { (key, lot) ->
-                            if (key.matches(transaction)) {
+                        shortLots.values.forEach { lot ->
+                            if (replayGroups.resolve(lot.replayKey) == positionKey) {
                                 lot.originalShares *= factor
                                 lot.remainingShares *= factor
                             }
@@ -178,6 +185,7 @@ object ProfitLossBreakdownSupport {
                     if (shares > POSITION_EPSILON) {
                         val lotId = transaction.shortLotId.ifBlank { "legacy-short-${transaction.id}" }
                         shortLots[transaction.shortLotKey(lotId)] = ShortLotState(
+                            replayKey = transaction.rawReplayKey(),
                             originalShares = shares,
                             remainingShares = shares,
                             originalPrincipal = transaction.shortBorrowPrincipal.takeIf { it > 0.0 }
@@ -247,6 +255,7 @@ object ProfitLossBreakdownSupport {
             unrealizedProfitLoss = legacyTotalProfitLoss - realizedProfitLoss,
             realizedCost = realizedCost,
             unrealizedCost = unrealizedCost,
+            remainingLongCost = remainingLongCost,
             soldShares = soldShares,
             coveredShortShares = coveredShortShares,
             realizedBuyAverage = if (totalRealizedShares > POSITION_EPSILON) realizedBuyAmount / totalRealizedShares else 0.0,
@@ -256,23 +265,12 @@ object ProfitLossBreakdownSupport {
         )
     }
 
-    private fun StockTransaction.positionKey(): PositionKey = PositionKey(
-        market = StockMarket.normalize(market),
-        stockCode = stockCode,
-        accountId = accountId
-    )
-
     private fun StockTransaction.shortLotKey(lotId: String): ShortLotKey = ShortLotKey(
         market = StockMarket.normalize(market),
         stockCode = stockCode,
         accountId = accountId,
         lotId = lotId
     )
-
-    private fun ShortLotKey.matches(transaction: StockTransaction): Boolean =
-        market == StockMarket.normalize(transaction.market) &&
-            stockCode == transaction.stockCode &&
-            accountId == transaction.accountId
 
     private fun daysBetween(start: Long, end: Long): Long {
         val zone = ZoneId.systemDefault()

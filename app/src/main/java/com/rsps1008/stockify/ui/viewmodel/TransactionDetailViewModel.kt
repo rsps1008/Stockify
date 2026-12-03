@@ -2,6 +2,9 @@ package com.rsps1008.stockify.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
+import com.rsps1008.stockify.data.AppDatabase
+import com.rsps1008.stockify.data.isAccountMerge
 import com.rsps1008.stockify.data.Stock
 import com.rsps1008.stockify.data.StockDao
 import com.rsps1008.stockify.data.StockTransaction
@@ -26,7 +29,7 @@ sealed interface TransactionDetailState {
 internal fun buildTransactionDetailState(
     transaction: StockTransaction?,
     stock: Stock?
-): TransactionDetailState = if (transaction == null || stock == null) {
+): TransactionDetailState = if (transaction == null || transaction.isAccountMerge || stock == null) {
     TransactionDetailState.Missing
 } else {
     TransactionDetailState.Ready(
@@ -39,7 +42,11 @@ internal fun buildTransactionDetailState(
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class TransactionDetailViewModel(transactionId: Int, private val stockDao: StockDao) : ViewModel() {
+class TransactionDetailViewModel(
+    transactionId: Int,
+    private val stockDao: StockDao,
+    private val appDatabase: AppDatabase
+) : ViewModel() {
 
     private sealed interface TransactionRecordState {
         object Loading : TransactionRecordState
@@ -69,7 +76,7 @@ class TransactionDetailViewModel(transactionId: Int, private val stockDao: Stock
 
     val canModifyTransaction: StateFlow<Boolean> = transactionState.flatMapLatest { recordState ->
         val tx = (recordState as? TransactionRecordState.Present)?.transaction
-        if (tx == null) {
+        if (tx == null || tx.isAccountMerge) {
             return@flatMapLatest flowOf(false)
         }
         val marginDependents = tx.marginLotId.takeIf { it.isNotBlank() }
@@ -100,25 +107,31 @@ class TransactionDetailViewModel(transactionId: Int, private val stockDao: Stock
                 }
                 is TransactionRecordState.Present -> recordState.transaction
             }
-            val remainingTransactions = stockDao.getTransactionsForStock(current.stockCode, current.market)
-                .first()
-                .filter { it.accountId == current.accountId && it.id != current.id }
-            if (!com.rsps1008.stockify.data.MarginCalculationSupport.hasValidRepaymentBalances(remainingTransactions)) {
-                onResult("刪除後會破壞融資批次關聯，無法刪除")
-                return@launch
-            }
-            if (!com.rsps1008.stockify.data.ShortSellingCalculationSupport.hasValidCoverBalances(remainingTransactions)) {
-                onResult("刪除後會造成融券餘額或批次關聯錯誤，無法刪除")
-                return@launch
-            }
-            com.rsps1008.stockify.data.HoldingCalculationSupport
-                .validateLongPositionBalances(remainingTransactions)
-                ?.let {
-                    onResult("刪除後會造成多頭持股餘額錯誤，無法刪除")
-                    return@launch
+            val error = appDatabase.withTransaction {
+                val latest = stockDao.getTransactionById(current.id).first()
+                if (latest != current || current.isAccountMerge) {
+                    return@withTransaction "交易紀錄已更新，請重新開啟後再操作"
                 }
-            stockDao.deleteTransaction(current)
-            onResult(null)
+                val remainingTransactions = stockDao.getTransactionsForStockAndAccount(
+                    current.stockCode, current.market, current.accountId
+                ).first().filterNot { it.id == current.id }
+                if (!com.rsps1008.stockify.data.MarginCalculationSupport.hasValidRepaymentBalances(remainingTransactions)) {
+                    return@withTransaction "刪除後會破壞融資批次關聯，無法刪除"
+                }
+                if (!com.rsps1008.stockify.data.ShortSellingCalculationSupport.hasValidCoverBalances(remainingTransactions)) {
+                    return@withTransaction "刪除後會造成融券餘額或批次關聯錯誤，無法刪除"
+                }
+                com.rsps1008.stockify.data.HoldingCalculationSupport
+                    .validateLongPositionBalances(remainingTransactions)
+                    ?.let { return@withTransaction "刪除後會造成多頭持股餘額錯誤，無法刪除" }
+                if (remainingTransactions.all { it.isAccountMerge }) {
+                    stockDao.deleteTransactionsByStockCodeAndAccountId(current.stockCode, current.market, current.accountId)
+                } else {
+                    stockDao.deleteTransaction(current)
+                }
+                null
+            }
+            onResult(error)
         }
     }
 }

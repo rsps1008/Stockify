@@ -54,7 +54,8 @@ class CsvService {
         "減資比例", "減資前股數", "減資後股數", "減資返還現金",
         "拆分比例", "拆分前股數", "拆分後股數",
         "融資本金", "融資年利率", "融資批次ID", "沖抵融資批次ID", "融資還款本金", "融資自備款", "融資自備款是否覆寫", "融資實際利息",
-        "融券本金", "融券年費率", "融券批次ID", "沖抵融券批次ID", "買券還券股數", "融券補償批次ID", "融券補償金"
+        "融券本金", "融券年費率", "融券批次ID", "沖抵融券批次ID", "買券還券股數", "融券補償批次ID", "融券補償金",
+        "回放群組", "合併來源回放群組"
     )
 
     fun export(transactions: List<TransactionWithStock>, outputStream: OutputStream) {
@@ -126,6 +127,8 @@ class CsvService {
         record["買券還券股數"] = formatShareInputValue(transaction.shortCoverShares)
         record["融券補償批次ID"] = transaction.shortCompensationLotId
         record["融券補償金"] = formatMarketPlainAmount(transaction.shortCompensation, market)
+        record["回放群組"] = transaction.replayGroup
+        record["合併來源回放群組"] = transaction.mergedReplayGroup
 
         // Ensure the order matches the header
         return csvHeader.map { header ->
@@ -351,7 +354,9 @@ class CsvService {
             shortCoverLotId = getOptionalValue(values, headerMap, "沖抵融券批次ID"),
             shortCoverShares = parseOptionalDouble(values, headerMap, "買券還券股數"),
             shortCompensationLotId = getOptionalValue(values, headerMap, "融券補償批次ID"),
-            shortCompensation = parseOptionalDouble(values, headerMap, "融券補償金")
+            shortCompensation = parseOptionalDouble(values, headerMap, "融券補償金"),
+            replayGroup = getOptionalValue(values, headerMap, "回放群組"),
+            mergedReplayGroup = getOptionalValue(values, headerMap, "合併來源回放群組")
         )
     }
 

@@ -29,11 +29,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.material3.HorizontalDivider
@@ -101,7 +103,9 @@ fun StockDetailScreen(stockCode: String, market: String? = null, navController: 
     )
     val holdingInfo by viewModel.holdingInfo.collectAsState()
     val transactions by viewModel.transactions.collectAsState()
+    val activeAccountId by viewModel.activeAccountId.collectAsState()
     val deleteTransactionsState by viewModel.deleteTransactionsState.collectAsState()
+    var actionMenuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(deleteTransactionsState) {
         if (deleteTransactionsState is DeleteTransactionsState.Success) {
@@ -190,9 +194,28 @@ fun StockDetailScreen(stockCode: String, market: String? = null, navController: 
                         Icon(Icons.Default.Add, contentDescription = "Add transaction")
                     }
 
-                    // 刪除全部交易
-                    IconButton(onClick = { viewModel.onDeleteTransactionsClicked() }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete all transactions")
+                    Box {
+                        IconButton(onClick = { actionMenuOpen = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "股票紀錄選項")
+                        }
+                        DropdownMenu(expanded = actionMenuOpen, onDismissRequest = { actionMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("移轉這檔股票紀錄") },
+                                onClick = {
+                                    actionMenuOpen = false
+                                    navController.navigate(
+                                        Screen.StockRecordTransfer.createRoute(activeAccountId, stockCode, normalizedMarket)
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("刪除此股票交易", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    actionMenuOpen = false
+                                    viewModel.onDeleteTransactionsClicked()
+                                }
+                            )
+                        }
                     }
                 }
             )

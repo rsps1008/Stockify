@@ -41,6 +41,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import com.rsps1008.stockify.data.isAccountMerge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -123,9 +125,13 @@ class StockDetailViewModel(
     }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val transactions: StateFlow<List<TransactionUiState>> = activeAccountId.flatMapLatest { accountId ->
+    private val replayTransactions: StateFlow<List<TransactionUiState>> = activeAccountId.flatMapLatest { accountId ->
         stockRepository.getTransactionsForStock(stockCode, accountId, normalizedMarket)
     }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val transactions: StateFlow<List<TransactionUiState>> = replayTransactions
+        .map { rows -> rows.filterNot { it.transaction.isAccountMerge } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val historyStock: StateFlow<Stock?> = stockDao.getStockByCodeFlow(stockCode, normalizedMarket)
@@ -188,7 +194,7 @@ class StockDetailViewModel(
 
     val historyState: StateFlow<HistoryState> = combine(
         _historyStateInternal,
-        transactions,
+        replayTransactions,
         settingsCombined,
         historyStock
     ) { historyInternal, txList, settings, stock ->

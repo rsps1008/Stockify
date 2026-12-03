@@ -334,6 +334,9 @@ fun HoldingsScreen(navController: NavController) {
                     onAddAccount = viewModel::addAccount,
                     onRenameAccount = viewModel::renameAccount,
                     onDeleteAccount = viewModel::deleteAccount,
+                    onTransferAccount = { account ->
+                        navController.navigate(Screen.StockRecordTransfer.createRoute(account.id))
+                    },
                     onReorderAccounts = viewModel::reorderAccounts,
                     sharedFeeDiscount = sharedFeeDiscount,
                     sharedMinFeeRegular = sharedMinFeeRegular,
@@ -979,6 +982,7 @@ fun SummarySection(
     onAddAccount: (String) -> Unit,
     onRenameAccount: (Account, String) -> Unit,
     onDeleteAccount: (Account) -> Unit,
+    onTransferAccount: (Account) -> Unit,
     onReorderAccounts: (List<Int>) -> Unit,
     sharedFeeDiscount: Double,
     sharedMinFeeRegular: Int,
@@ -1060,6 +1064,7 @@ fun SummarySection(
                     activeAccountId = activeAccountId,
                     accounts = accounts,
                     onAccountSelected = onAccountSelected,
+                    onTransferAccount = onTransferAccount,
                     onAddAccount = onAddAccount,
                     onRenameAccount = onRenameAccount,
                     onDeleteAccount = onDeleteAccount,

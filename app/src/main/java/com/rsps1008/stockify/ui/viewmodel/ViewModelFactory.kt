@@ -75,13 +75,15 @@ class ViewModelFactory(
                 requireNotNull(settingsDataStore) { "settingsDataStore is required for AddTransactionViewModel" }
                 requireNotNull(realtimeStockDataService) { "realtimeStockDataService is required for AddTransactionViewModel" }
                 requireNotNull(dividendRepository) { "dividendRepository is required for AddTransactionViewModel" }
+                requireNotNull(appDatabase) { "appDatabase is required for AddTransactionViewModel" }
                 @Suppress("UNCHECKED_CAST")
                 AddTransactionViewModel(
                     stockDao = stockDao,
                     settingsDataStore = settingsDataStore,
                     transactionId = transactionId,
                     realtimeStockDataService = realtimeStockDataService,
-                    dividendRepository = dividendRepository
+                    dividendRepository = dividendRepository,
+                    appDatabase = appDatabase
                 ) as T
             }
             modelClass.isAssignableFrom(TransactionsViewModel::class.java) -> {
@@ -142,8 +144,9 @@ class ViewModelFactory(
             }
             modelClass.isAssignableFrom(TransactionDetailViewModel::class.java) -> {
                 requireNotNull(transactionId) { "transactionId is required for TransactionDetailViewModel" }
+                requireNotNull(appDatabase) { "appDatabase is required for TransactionDetailViewModel" }
                 @Suppress("UNCHECKED_CAST")
-                TransactionDetailViewModel(transactionId, stockDao) as T
+                TransactionDetailViewModel(transactionId, stockDao, appDatabase) as T
             }
             else -> throw IllegalArgumentException("Unknown ViewModel class")
         }

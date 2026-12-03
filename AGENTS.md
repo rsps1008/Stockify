@@ -16,7 +16,7 @@
 - `StockifyApplication.kt`：建立共用服務，例如 `SettingsDataStore`、`RealtimeStockDataService`。
 - `data/`：Room、Repository、DAO、網路抓取器、匯入匯出與長駐服務。
 - `ui/viewmodel/`：畫面狀態與資料協調；`ui/screens/`：Compose 畫面；`ui/navigation/`：route 與 NavGraph。
-- Room 是交易、股票、帳戶與歷史價格的唯一資料來源；目前資料庫版本為 21。修改 entity 必須新增 migration，不可破壞既有資料。
+- Room 是交易、股票、帳戶與歷史價格的唯一資料來源；目前資料庫版本為 22。修改 entity 必須新增 migration，不可破壞既有資料。
 - `TransactionListRepository` 在 Application scope 維護 Room observable query 的 `StateFlow` 快取；新增、編輯、刪除、匯入與清除仍須經 Room 自動同步。
 - 使用者偏好與輕量快取集中在 `SettingsDataStore`。若新增或修改設定，需一起檢查 DataStore、ViewModel、畫面、預設值與舊版相容性。
 - App 鎖定使用 4–8 位數字密碼，DataStore 只保存隨機 salt 與 PBKDF2 雜湊，不可保存明文；冷啟動及離開 App 後重新上鎖。生物辨識僅作快速解鎖，數字密碼必須保留為備援。
@@ -45,6 +45,7 @@
 - 交易依 `date`、`recordTime`、`id` 穩定排序；日期以裝置時區當日起點保存，DatePicker 的 UTC 值要轉回相同本地日期。新增驗證須配置晚於同範圍既有資料的暫定 ID。
 - 新增、編輯、刪除與匯入都要重播完整交易時序後才寫入；不得只驗證單筆。編輯若移動帳戶，來源與目的帳戶都要驗證。
 - 驗證完成前不可先新增股票主檔、刪除舊資料或部分匯入。數字必須有限；股號 trim 後不可空白；帳戶 ID 必須大於 0；市場僅能為 `TW` / `US` 且須與代號一致。
+- 股票交易紀錄可依單檔或整戶移轉，整批在單一 Room transaction 寫入。移入帳戶已有同檔時，移轉前的交易沿原回放群組計算，從合併點起合計股數與剩餘成本。合併紀錄沒有現金流，CSV 與 Drive 備份須保留合併點與回放群組。
 - 分割比例必須大於 0；減資比例必須大於 0 且小於 100。公司行動只影響同股票、同帳戶，並從事件日依原始交易順序生效。
 - 即時持股、損益與 XIRR 必須排除估值日之後的交易。
 - 配息計算優先讀 `dividendIncome`，舊資料才 fallback `income`；共用規則集中在 `HoldingCalculationSupport`，不要讓首頁、個股與歷史圖各自解讀。

@@ -174,7 +174,13 @@ data class StockTransaction(
     val shortCompensationLotId: String = "",
 
     @ColumnInfo(name = "融券補償金")
-    val shortCompensation: Double = 0.0
+    val shortCompensation: Double = 0.0,
+
+    @ColumnInfo(name = "回放群組", defaultValue = "''")
+    val replayGroup: String = "",
+
+    @ColumnInfo(name = "合併來源回放群組", defaultValue = "''")
+    val mergedReplayGroup: String = ""
 )
 
 data class TransactionWithStock(

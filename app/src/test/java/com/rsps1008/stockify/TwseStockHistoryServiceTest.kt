@@ -35,6 +35,12 @@ class TwseStockHistoryServiceTest {
         override suspend fun insertTransaction(transaction: StockTransaction) {}
         override suspend fun insertTransactions(transactions: List<StockTransaction>) {}
         override suspend fun updateTransaction(transaction: StockTransaction): Int = 1
+        override suspend fun updateTransactions(transactions: List<StockTransaction>): Int = transactions.size
+        override suspend fun getTransactionsForTransfer(sourceId: Int, targetId: Int) = emptyList<StockTransaction>()
+        override suspend fun getStockTransactionsForTransfer(
+            sourceId: Int, targetId: Int, code: String
+        ) = emptyList<StockTransaction>()
+        override fun observeStockTransferCandidates(code: String): Flow<List<StockTransaction>> = flowOf(emptyList())
         override suspend fun deleteTransaction(transaction: StockTransaction) {}
         override suspend fun deleteAllTransactions() {}
         override suspend fun deleteAllStocks() {}

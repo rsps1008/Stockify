@@ -10,6 +10,14 @@ sealed class Screen(val route: String) {
     object DataManagement : Screen("data_management")
     object DividendInfo : Screen("dividend_info")
 
+    object StockRecordTransfer : Screen("stock_record_transfer/{sourceId}?stockCode={stockCode}&market={market}") {
+        fun createRoute(sourceId: Int, stockCode: String? = null, market: String? = null): String {
+            val route = "stock_record_transfer/$sourceId"
+            return if (stockCode == null || market == null) route else
+                "$route?stockCode=${Uri.encode(stockCode)}&market=${Uri.encode(market)}"
+        }
+    }
+
     object YahooQuote : Screen("yahoo_quote/{stockCode}/{market}") {
         fun createRoute(stockCode: String, market: String) =
             "yahoo_quote/${Uri.encode(stockCode)}/${Uri.encode(market)}"

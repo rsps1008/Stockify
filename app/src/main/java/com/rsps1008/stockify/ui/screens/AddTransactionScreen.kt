@@ -105,6 +105,7 @@ fun AddTransactionScreen(
             settingsDataStore = application.settingsDataStore,
             transactionId = transactionId,
             application = application,
+            appDatabase = application.database,
             realtimeStockDataService = application.realtimeStockDataService,
             dividendRepository = YahooDividendRepository(application.httpClient),
             exchangeRateService = application.exchangeRateService

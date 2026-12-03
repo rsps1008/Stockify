@@ -56,7 +56,9 @@ fun TransactionDetailScreen(transactionId: Int, navController: NavController) {
     val application = LocalContext.current.applicationContext as StockifyApplication
     val locale = LocalConfiguration.current.locales[0]
     val viewModel: TransactionDetailViewModel = viewModel(
-        factory = ViewModelFactory(application.database.stockDao(), transactionId = transactionId)
+        factory = ViewModelFactory(
+            application.database.stockDao(), transactionId = transactionId, appDatabase = application.database
+        )
     )
     val transactionDetailState by viewModel.transactionDetailState.collectAsState()
     val canModifyTransaction by viewModel.canModifyTransaction.collectAsState()

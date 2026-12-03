@@ -36,6 +36,9 @@ interface StockDao {
     @Update
     suspend fun updateTransaction(transaction: StockTransaction): Int
 
+    @Update
+    suspend fun updateTransactions(transactions: List<StockTransaction>): Int
+
     @Delete
     suspend fun deleteTransaction(transaction: StockTransaction)
 
@@ -48,7 +51,7 @@ interface StockDao {
     @Query("SELECT * FROM stocks WHERE TRIM(market) COLLATE NOCASE = :market AND TRIM(code) COLLATE NOCASE IN (:codes)")
     suspend fun getStocksByMarketAndCodes(market: String, codes: List<String>): List<Stock>
 
-    /** Used only by import repair to find a pre-market-boundary master row. */
+    /** Finds legacy stock master rows across markets for identity repair. */
     @Query("SELECT * FROM stocks WHERE TRIM(code) COLLATE NOCASE IN (:codes)")
     suspend fun getStocksByCodesForImportRepair(codes: List<String>): List<Stock>
 
@@ -92,6 +95,15 @@ interface StockDao {
 
     @Query("SELECT * FROM stock_transactions WHERE 帳戶ID = :accountId ORDER BY 日期 DESC, 紀錄時間 DESC, id DESC")
     fun getTransactionsForAccount(accountId: Int): Flow<List<StockTransaction>>
+
+    @Query("SELECT * FROM stock_transactions WHERE 帳戶ID IN (:sourceId, :targetId) ORDER BY id")
+    suspend fun getTransactionsForTransfer(sourceId: Int, targetId: Int): List<StockTransaction>
+
+    @Query("SELECT * FROM stock_transactions WHERE 帳戶ID IN (:sourceId, :targetId) AND TRIM(股號) = :code COLLATE NOCASE ORDER BY id")
+    suspend fun getStockTransactionsForTransfer(sourceId: Int, targetId: Int, code: String): List<StockTransaction>
+
+    @Query("SELECT * FROM stock_transactions WHERE TRIM(股號) = :code COLLATE NOCASE")
+    fun observeStockTransferCandidates(code: String): Flow<List<StockTransaction>>
 
     @Transaction
     @Query("""

@@ -2,6 +2,7 @@ package com.rsps1008.stockify.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,14 +23,14 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Wallet
-import androidx.compose.material.icons.filled.Percent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +69,7 @@ fun AccountSwitcherBadge(
     onAddAccount: (String) -> Unit,
     onRenameAccount: (Account, String) -> Unit,
     onDeleteAccount: (Account) -> Unit,
+    onTransferAccount: (Account) -> Unit,
     onReorderAccounts: (List<Int>) -> Unit,
     sharedFeeDiscount: Double,
     sharedMinFeeRegular: Int,
@@ -132,6 +134,10 @@ fun AccountSwitcherBadge(
             onAddAccount = onAddAccount,
             onRenameAccount = onRenameAccount,
             onDeleteAccount = onDeleteAccount,
+            onTransferAccount = {
+                showSheet = false
+                onTransferAccount(it)
+            },
             onReorderAccounts = onReorderAccounts,
             sharedFeeDiscount = sharedFeeDiscount,
             sharedMinFeeRegular = sharedMinFeeRegular,
@@ -151,6 +157,7 @@ fun AccountSwitcherSheet(
     onAddAccount: (String) -> Unit,
     onRenameAccount: (Account, String) -> Unit,
     onDeleteAccount: (Account) -> Unit,
+    onTransferAccount: (Account) -> Unit,
     onReorderAccounts: (List<Int>) -> Unit,
     sharedFeeDiscount: Double,
     sharedMinFeeRegular: Int,
@@ -224,7 +231,7 @@ fun AccountSwitcherSheet(
                     )
                     Text(
                         text = if (isManageMode) {
-                            "拖曳排序、重新命名或刪除帳戶"
+                            "拖曳調整帳戶順序"
                         } else {
                             "目前顯示：$activeAccountName"
                         },
@@ -273,6 +280,7 @@ fun AccountSwitcherSheet(
                         onRename = { showRenameDialog = account },
                         onDelete = { showDeleteDialog = account },
                         onEditFeeDiscount = { showFeeDiscountDialog = account },
+                        onTransfer = { onTransferAccount(account) },
                         isSystemAccount = account.id == 1,
                         dragHandle = if (isManageMode) {
                             { Icon(Icons.Default.DragHandle, contentDescription = "拖曳排序", modifier = Modifier.longPressDraggableHandle(onDragStarted = { dragging = true }, onDragStopped = { onReorderAccounts(orderedAccounts.map { it.id }); dragging = false }).size(28.dp)) }
@@ -484,6 +492,7 @@ fun AccountItemRow(
     onDelete: () -> Unit,
     onEditFeeDiscount: () -> Unit,
     isSystemAccount: Boolean,
+    onTransfer: () -> Unit = {},
     dragHandle: (@Composable () -> Unit)? = null
 ) {
     val selectedColor = MaterialTheme.colorScheme.primaryContainer
@@ -551,30 +560,31 @@ fun AccountItemRow(
             }
 
             if (isManageMode) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onEditFeeDiscount, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Percent,
-                            contentDescription = "設定帳戶手續費",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                var menuOpen by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "$name 的帳戶選項")
                     }
-                    IconButton(onClick = onRename, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "重新命名",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    if (!isSystemAccount) {
-                        IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "刪除帳戶",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(19.dp)
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("移轉全部股票紀錄") }, onClick = {
+                            menuOpen = false
+                            onTransfer()
+                        })
+                        DropdownMenuItem(text = { Text("設定帳戶手續費") }, onClick = {
+                            menuOpen = false
+                            onEditFeeDiscount()
+                        })
+                        DropdownMenuItem(text = { Text("重新命名") }, onClick = {
+                            menuOpen = false
+                            onRename()
+                        })
+                        if (!isSystemAccount) {
+                            DropdownMenuItem(
+                                text = { Text("刪除帳戶", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                }
                             )
                         }
                     }

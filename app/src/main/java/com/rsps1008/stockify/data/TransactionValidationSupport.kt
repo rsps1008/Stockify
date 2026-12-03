@@ -55,6 +55,16 @@ object TransactionValidationSupport {
         if (numericValues.any { it < 0.0 }) {
             return "交易金額、股數、費率與費用不可為負數"
         }
+        if (transaction.isAccountMerge) {
+            return when {
+                transaction.mergedReplayGroup.isBlank() || transaction.mergedReplayGroup == transaction.replayGroup ->
+                    "帳戶合併缺少有效回放群組"
+                numericValues.any { it != 0.0 } || FinancingTransactionValidationSupport.usesFinancing(transaction) ->
+                    "帳戶合併紀錄不可包含交易金額、股數或批次"
+                else -> null
+            }
+        }
+        if (transaction.mergedReplayGroup.isNotEmpty()) return "一般交易不可包含合併來源回放群組"
 
         return when (transaction.type) {
             "買進" -> validateBuy(transaction)

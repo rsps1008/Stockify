@@ -21,7 +21,6 @@ data class LongPositionReplaySummary(
 )
 
 object HoldingCalculationSupport {
-    private data class PositionKey(val market: String, val stockCode: String, val accountId: Int)
     private data class AccountPositionState(
         var shares: Double = 0.0,
         var buySharesTotal: Double = 0.0,
@@ -50,7 +49,23 @@ object HoldingCalculationSupport {
         valuationDate: Long,
         transactionsAreOrdered: Boolean = false
     ): LongPositionReplaySummary {
-        val positions = mutableMapOf<PositionKey, AccountPositionState>()
+        return replayLongPositionInternal(transactions, valuationDate, transactionsAreOrdered, null)
+    }
+
+    internal fun replaySharesForGroup(
+        transactions: List<StockTransaction>,
+        valuationDate: Long,
+        group: TransactionReplayKey
+    ): Double = replayLongPositionInternal(transactions, valuationDate, false, group).shares
+
+    private fun replayLongPositionInternal(
+        transactions: List<StockTransaction>,
+        valuationDate: Long,
+        transactionsAreOrdered: Boolean,
+        group: TransactionReplayKey?
+    ): LongPositionReplaySummary {
+        val positions = mutableMapOf<TransactionReplayKey, AccountPositionState>()
+        val replayGroups = TransactionReplayGroups()
         var totalBuyExpense = 0.0
         var totalSellIncome = 0.0
         var totalSellNetIncome = 0.0
@@ -64,9 +79,16 @@ object HoldingCalculationSupport {
             transactionsAtOrBefore(transactions, valuationDate).asSequence()
         }
         orderedTransactions.forEach { transaction ->
-            val key = PositionKey(StockMarket.normalize(transaction.market), transaction.stockCode, transaction.accountId)
+            val key = replayGroups.key(transaction)
             val position = positions.getOrPut(key) { AccountPositionState() }
             when (transaction.type) {
+                ACCOUNT_MERGE_TYPE -> replayGroups.merge(transaction)?.let { (source, _) ->
+                    positions.remove(source)?.let {
+                        position.shares += it.shares
+                        position.buySharesTotal += it.buySharesTotal
+                        position.sellSharesTotal += it.sellSharesTotal
+                    }
+                }
                 "買進", "融資買進" -> {
                     position.shares += transaction.buyShares
                     position.buySharesTotal += transaction.buyShares
@@ -96,7 +118,8 @@ object HoldingCalculationSupport {
         }
 
         return LongPositionReplaySummary(
-            shares = positions.values.sumOf { it.shares }.coerceAtLeast(0.0),
+            shares = if (group == null) positions.values.sumOf { it.shares }.coerceAtLeast(0.0) else
+                (positions[replayGroups.resolve(group)]?.shares ?: 0.0).coerceAtLeast(0.0),
             totalBuyExpense = totalBuyExpense,
             totalSellIncome = totalSellIncome,
             totalSellNetIncome = totalSellNetIncome,
@@ -118,7 +141,8 @@ object HoldingCalculationSupport {
      * during import or all-account validation.
      */
     fun validateLongPositionBalances(transactions: List<StockTransaction>): String? {
-        val positions = mutableMapOf<PositionKey, Double>()
+        val positions = mutableMapOf<TransactionReplayKey, Double>()
+        val replayGroups = TransactionReplayGroups()
         val orderedTransactions = transactions.sortedWith(
             compareBy<StockTransaction> { it.date }
                 .thenBy { it.recordTime }
@@ -126,9 +150,13 @@ object HoldingCalculationSupport {
         )
 
         for (transaction in orderedTransactions) {
-            val key = PositionKey(StockMarket.normalize(transaction.market), transaction.stockCode, transaction.accountId)
+            val key = replayGroups.key(transaction)
             val currentShares = positions[key] ?: 0.0
             val nextShares = when (transaction.type) {
+                ACCOUNT_MERGE_TYPE -> {
+                    val (source, _) = replayGroups.merge(transaction) ?: return "帳戶合併群組重複或形成循環"
+                    currentShares + (positions.remove(source) ?: 0.0)
+                }
                 "買進", "融資買進" -> currentShares + transaction.buyShares
                 "賣出" -> {
                     if (!transaction.sellShares.isFinite() || transaction.sellShares < 0.0) {
@@ -169,6 +197,7 @@ object HoldingCalculationSupport {
             positions[key] = nextShares.coerceAtLeast(0.0)
         }
 
+        if (positions.keys.any { it.group.isNotEmpty() }) return "交易紀錄缺少對應的帳戶合併資料"
         return null
     }
 

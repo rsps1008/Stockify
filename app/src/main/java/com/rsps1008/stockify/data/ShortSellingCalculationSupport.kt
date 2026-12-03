@@ -28,12 +28,14 @@ object ShortSellingCalculationSupport {
     private data class LotKey(val market: String, val stockCode: String, val accountId: Int, val lotId: String)
 
     private data class LotState(
+        val replayKey: TransactionReplayKey,
         val id: String, val openedAt: Long, val annualRate: Double,
         var originalShares: Double, val originalPrincipal: Double,
         var remainingShares: Double, var accruedBorrowFee: Double, var lastAccrualDate: Long
     )
 
     private data class XirrLotState(
+        val replayKey: TransactionReplayKey,
         var originalShares: Double,
         var remainingShares: Double,
         val originalPrincipal: Double,
@@ -76,6 +78,7 @@ object ShortSellingCalculationSupport {
             )
         }
         private val lots = linkedMapOf<LotKey, LotState>()
+        private val replayGroups = TransactionReplayGroups()
         private var nextIndex = 0
         private var lastValuationDate = Long.MIN_VALUE
         private var compensationExpense = 0.0
@@ -97,12 +100,14 @@ object ShortSellingCalculationSupport {
         private fun apply(tx: StockTransaction) {
             lots.values.forEach { accrue(it, tx.date) }
             when (tx.type) {
+                ACCOUNT_MERGE_TYPE -> replayGroups.merge(tx)
                 "融券賣出" -> {
                     val shares = tx.sellShares.coerceAtLeast(0.0)
                     val principal = tx.shortBorrowPrincipal.takeIf { it > 0.0 } ?: tx.sellPrice * shares
                     if (shares > 0.0) {
                         val id = tx.shortLotId.ifBlank { "legacy-short-${tx.id}" }
                         lots[tx.toLotKey(id)] = LotState(
+                            tx.rawReplayKey(),
                             id,
                             tx.date,
                             tx.shortBorrowAnnualRate,
@@ -125,8 +130,9 @@ object ShortSellingCalculationSupport {
                 "分割", "減資" -> {
                     val factor = shareAdjustmentFactor(tx)
                     if (factor > 0.0 && factor != 1.0) {
-                        lots.forEach { (key, lot) ->
-                            if (key.matches(tx)) {
+                        val eventKey = replayGroups.key(tx)
+                        lots.values.forEach { lot ->
+                            if (replayGroups.resolve(lot.replayKey) == eventKey) {
                                 lot.originalShares *= factor
                                 lot.remainingShares *= factor
                             }
@@ -182,6 +188,7 @@ object ShortSellingCalculationSupport {
             )
         }
         private val lots = linkedMapOf<LotKey, XirrLotState>()
+        private val replayGroups = TransactionReplayGroups()
         private val cashFlows = mutableListOf<CashFlow>()
         private var nextIndex = 0
         private var lastValuationDate = Long.MIN_VALUE
@@ -221,6 +228,7 @@ object ShortSellingCalculationSupport {
 
         private fun apply(transaction: StockTransaction) {
             when (transaction.type) {
+                ACCOUNT_MERGE_TYPE -> replayGroups.merge(transaction)
                 "融券賣出" -> {
                     val shares = transaction.sellShares.coerceAtLeast(0.0)
                     if (shares > 0.0) {
@@ -228,6 +236,7 @@ object ShortSellingCalculationSupport {
                             ?: transaction.sellPrice * shares
                         val lotId = transaction.shortLotId.ifBlank { "legacy-short-${transaction.id}" }
                         lots[transaction.toLotKey(lotId)] = XirrLotState(
+                            replayKey = transaction.rawReplayKey(),
                             originalShares = shares,
                             remainingShares = shares,
                             originalPrincipal = principal,
@@ -265,8 +274,9 @@ object ShortSellingCalculationSupport {
                 "分割", "減資" -> {
                     val factor = shareAdjustmentFactor(transaction)
                     if (factor > 0.0 && factor != 1.0) {
-                        lots.forEach { (key, lot) ->
-                            if (key.matches(transaction)) {
+                        val eventKey = replayGroups.key(transaction)
+                        lots.values.forEach { lot ->
+                            if (replayGroups.resolve(lot.replayKey) == eventKey) {
                                 lot.originalShares *= factor
                                 lot.remainingShares *= factor
                             }
@@ -310,13 +320,18 @@ object ShortSellingCalculationSupport {
     /** Validates selected-lot covers without silently clamping excess shares. */
     fun hasValidCoverBalances(transactions: List<StockTransaction>): Boolean {
         val remainingByLot = mutableMapOf<LotKey, Double>()
+        val groupByLot = mutableMapOf<LotKey, TransactionReplayKey>()
+        val replayGroups = TransactionReplayGroups()
 
         transactions
             .sortedWith(compareBy<StockTransaction> { it.date }.thenBy { it.recordTime }.thenBy { it.id })
             .forEach { transaction ->
+                if (transaction.isAccountMerge) replayGroups.merge(transaction)
                 if (transaction.type == "融券賣出") {
                     val lotId = transaction.shortLotId.ifBlank { "legacy-short-${transaction.id}" }
-                    remainingByLot[transaction.toLotKey(lotId)] = transaction.sellShares.coerceAtLeast(0.0)
+                    val lotKey = transaction.toLotKey(lotId)
+                    remainingByLot[lotKey] = transaction.sellShares.coerceAtLeast(0.0)
+                    groupByLot[lotKey] = transaction.rawReplayKey()
                 }
 
                 if (transaction.shortCoverShares > 0.0) {
@@ -334,8 +349,9 @@ object ShortSellingCalculationSupport {
                 if (transaction.type == "分割" || transaction.type == "減資") {
                     val factor = shareAdjustmentFactor(transaction)
                     if (factor > 0.0 && factor != 1.0) {
+                        val eventKey = replayGroups.key(transaction)
                         remainingByLot.replaceAll { key, remaining ->
-                            if (key.matches(transaction)) remaining * factor else remaining
+                            if (replayGroups.resolve(groupByLot.getValue(key)) == eventKey) remaining * factor else remaining
                         }
                     }
                 }
@@ -346,11 +362,6 @@ object ShortSellingCalculationSupport {
 
     private fun StockTransaction.toLotKey(lotId: String): LotKey =
         LotKey(market = StockMarket.normalize(market), stockCode = stockCode, accountId = accountId, lotId = lotId)
-
-    private fun LotKey.matches(transaction: StockTransaction): Boolean =
-        market == StockMarket.normalize(transaction.market) &&
-            stockCode == transaction.stockCode &&
-            accountId == transaction.accountId
 
     private fun daysBetween(start: Long, end: Long): Long = ChronoUnit.DAYS.between(
         Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).toLocalDate(),

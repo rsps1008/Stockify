@@ -3,6 +3,10 @@ package com.rsps1008.stockify.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
+import com.rsps1008.stockify.data.AppDatabase
+import com.rsps1008.stockify.data.isAccountMerge
+import com.rsps1008.stockify.data.TransactionReplayKey
 import com.rsps1008.stockify.data.RealtimeStockDataService
 import com.rsps1008.stockify.data.CalculationRoundingMode
 import com.rsps1008.stockify.data.SettingsDataStore
@@ -106,10 +110,16 @@ internal fun holdingSharesAtDate(
     stockCode: String,
     accountId: Int,
     valuationDate: Long,
-    market: String = StockMarket.inferFromCode(stockCode)
+    market: String = StockMarket.inferFromCode(stockCode),
+    replayGroup: String? = null
 ): Double {
     val normalizedStockCode = canonicalStockCode(stockCode)
     val normalizedMarket = StockMarket.normalize(market)
+    if (replayGroup != null && accountId > 0) {
+        return HoldingCalculationSupport.replaySharesForGroup(
+            transactions, valuationDate, TransactionReplayKey(normalizedMarket, normalizedStockCode, accountId, replayGroup)
+        )
+    }
     val scopedTransactions = transactions.filter { transaction ->
         canonicalStockCode(transaction.stockCode) == normalizedStockCode &&
             StockMarket.normalize(transaction.market) == normalizedMarket &&
@@ -177,7 +187,8 @@ class AddTransactionViewModel(
     private val settingsDataStore: SettingsDataStore,
     private val transactionId: Int?,
     private val realtimeStockDataService: RealtimeStockDataService,
-    private val dividendRepository: YahooDividendRepository
+    private val dividendRepository: YahooDividendRepository,
+    private val appDatabase: AppDatabase
 ) : ViewModel() {
     val taxRateNormalListedStock: StateFlow<Double> =
         settingsDataStore.taxRateNormalListedStockFlow
@@ -338,7 +349,7 @@ class AddTransactionViewModel(
             val txId = transactionId
             if (txId != null) {
                 val transaction = stockDao.getTransactionById(txId).firstOrNull()
-                if (transaction == null) {
+                if (transaction == null || transaction.isAccountMerge) {
                     _editTransactionState.value = EditTransactionState.Missing
                     return@launch
                 }
@@ -450,13 +461,12 @@ class AddTransactionViewModel(
             canonicalStockCode(stockCode),
             StockMarket.normalize(market)
         ).firstOrNull().orEmpty()
-        return holdingSharesAtDate(
-            transactions = transactions,
-            stockCode = stockCode,
-            accountId = accountId,
-            valuationDate = valuationDate,
-            market = market
-        )
+        val normalizedCode = canonicalStockCode(stockCode)
+        val normalizedMarket = StockMarket.normalize(market)
+        val group = _transactionToEdit.value?.takeIf {
+            it.accountId == accountId && it.stockCode == normalizedCode && it.market == normalizedMarket
+        }?.replayGroup.orEmpty()
+        return holdingSharesAtDate(transactions, normalizedCode, accountId, valuationDate, normalizedMarket, group)
     }
 
     private fun String.toTransactionDateMillis(): Long? = dividendDateToTransactionDateMillis(this)
@@ -648,31 +658,41 @@ class AddTransactionViewModel(
         val finalDividendShares = if (type == "配股") shares else 0.0
         val finalDividendIncome = if (type == "配息") finalIncome else 0.0
 
-        return if (transactionId == null) {
-            addTransaction(
-                stockName, stockCode, date, type,
-                price, finalShares,
-                finalFee, finalTax, finalIncome, finalExpense,
-                cashDividend, exDividendShares, stockDividend,
-                finalDividendShares, exRightsShares,
-                note, finalDividendIncome, finalSupplementaryHealthInsurancePremium, capitalReductionRatio,
-                sharesBeforeReduction, sharesAfterReduction, cashReturned,
-                stockSplitRatio, sharesBeforeSplit, sharesAfterSplit,
-                marginPrincipal, marginAnnualRate, marginLotId, marginRepaymentLotId, marginRepayment, marginSelfFunded, marginSelfFundedOverridden, marginActualInterest, shortBorrowPrincipal, shortBorrowAnnualRate, shortLotId, shortCoverLotId, shortCoverShares, shortCompensationLotId, shortCompensation
-            )
-        } else {
-            updateTransaction(
-                stockCode, date, type,
-                price, finalShares,
-                finalFee, finalTax, finalIncome, finalExpense,
-                cashDividend, exDividendShares, stockDividend,
-                finalDividendShares, exRightsShares,
-                note, finalDividendIncome, finalSupplementaryHealthInsurancePremium, capitalReductionRatio,
-                sharesBeforeReduction, sharesAfterReduction, cashReturned,
-                stockSplitRatio, sharesBeforeSplit, sharesAfterSplit,
-                marginPrincipal, marginAnnualRate, marginLotId, marginRepaymentLotId, marginRepayment, marginSelfFunded, marginSelfFundedOverridden, marginActualInterest, shortBorrowPrincipal, shortBorrowAnnualRate, shortLotId, shortCoverLotId, shortCoverShares, shortCompensationLotId, shortCompensation
-            )
+        val error = appDatabase.withTransaction {
+            if (transactionId == null) {
+                addTransaction(
+                    stockName, stockCode, date, type,
+                    price, finalShares,
+                    finalFee, finalTax, finalIncome, finalExpense,
+                    cashDividend, exDividendShares, stockDividend,
+                    finalDividendShares, exRightsShares,
+                    note, finalDividendIncome, finalSupplementaryHealthInsurancePremium, capitalReductionRatio,
+                    sharesBeforeReduction, sharesAfterReduction, cashReturned,
+                    stockSplitRatio, sharesBeforeSplit, sharesAfterSplit,
+                    marginPrincipal, marginAnnualRate, marginLotId, marginRepaymentLotId, marginRepayment,
+                    marginSelfFunded, marginSelfFundedOverridden, marginActualInterest, shortBorrowPrincipal,
+                    shortBorrowAnnualRate, shortLotId, shortCoverLotId, shortCoverShares,
+                    shortCompensationLotId, shortCompensation
+                )
+            } else {
+                updateTransaction(
+                    stockCode, date, type,
+                    price, finalShares,
+                    finalFee, finalTax, finalIncome, finalExpense,
+                    cashDividend, exDividendShares, stockDividend,
+                    finalDividendShares, exRightsShares,
+                    note, finalDividendIncome, finalSupplementaryHealthInsurancePremium, capitalReductionRatio,
+                    sharesBeforeReduction, sharesAfterReduction, cashReturned,
+                    stockSplitRatio, sharesBeforeSplit, sharesAfterSplit,
+                    marginPrincipal, marginAnnualRate, marginLotId, marginRepaymentLotId, marginRepayment,
+                    marginSelfFunded, marginSelfFundedOverridden, marginActualInterest, shortBorrowPrincipal,
+                    shortBorrowAnnualRate, shortLotId, shortCoverLotId, shortCoverShares,
+                    shortCompensationLotId, shortCompensation
+                )
+            }
         }
+        if (error == null) realtimeStockDataService.refreshStock(canonicalStockCode(stockCode))
+        return error
         } finally {
             submissionMutex.unlock()
         }
@@ -770,7 +790,6 @@ class AddTransactionViewModel(
             stockDao.updateStock(candidateStock)
         }
         stockDao.insertTransaction(transaction)
-        realtimeStockDataService.refreshStock(normalizedStockCode, candidateStock.market)
         return null
     }
 
@@ -808,8 +827,16 @@ class AddTransactionViewModel(
         val targetTransactionId = transactionId ?: return EDIT_TRANSACTION_MISSING
         val originalTransaction = stockDao.getTransactionById(targetTransactionId).firstOrNull()
             ?: return markEditTransactionMissing()
+        if (originalTransaction.isAccountMerge) return markEditTransactionMissing()
+        if (originalTransaction != _transactionToEdit.value) return "交易紀錄已更新，請重新開啟後再編輯"
         val normalizedStockCode = canonicalStockCode(stockCode)
         val targetMarket = StockMarket.inferFromCode(normalizedStockCode)
+        if (originalTransaction.replayGroup.isNotEmpty() &&
+            (normalizedStockCode != originalTransaction.stockCode || targetMarket != originalTransaction.market ||
+                _selectedAccountId.value != originalTransaction.accountId)
+        ) {
+            return "已合併的歷史交易須保留在原股票與目前帳戶"
+        }
         val targetStock = stockDao.getStockByCode(normalizedStockCode, targetMarket)
             ?: return "找不到股票資料，無法更新交易"
         val normalizedTargetStock = targetStock.copy(market = targetMarket)
@@ -863,7 +890,6 @@ class AddTransactionViewModel(
         if (normalizedTargetStock != targetStock) {
             stockDao.updateStock(normalizedTargetStock)
         }
-        realtimeStockDataService.refreshStock(normalizedStockCode, normalizedTargetStock.market)
         return null
     }
 
@@ -875,6 +901,7 @@ class AddTransactionViewModel(
 
     private suspend fun validateLotBalances(candidate: StockTransaction): String? {
         TransactionValidationSupport.validateForWrite(candidate)?.let { return it }
+        if (stockDao.getAccountById(candidate.accountId) == null) return "找不到交易帳戶"
         com.rsps1008.stockify.data.FinancingTransactionValidationSupport
             .validateFinancingMarket(candidate, candidate.market)
             ?.let { return it }

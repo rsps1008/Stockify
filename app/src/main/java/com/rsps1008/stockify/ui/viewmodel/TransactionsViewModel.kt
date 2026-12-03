@@ -6,6 +6,7 @@ import com.rsps1008.stockify.data.Account
 import com.rsps1008.stockify.data.SettingsDataStore
 import com.rsps1008.stockify.data.StockDao
 import com.rsps1008.stockify.data.StockMarket
+import com.rsps1008.stockify.data.isAccountMerge
 import com.rsps1008.stockify.data.toStockKey
 import com.rsps1008.stockify.data.TransactionListRepository
 import com.rsps1008.stockify.data.TransactionListSnapshot
@@ -61,6 +62,7 @@ internal fun buildTransactionDateSections(
     val stocksByKey = snapshot.stocks.associateBy { it.toStockKey().cacheKey() }
     val dateLabels = mutableMapOf<Long, String>()
     return snapshot.transactions
+        .filterNot { it.isAccountMerge }
         .map { transaction ->
             val stock = stocksByKey[transaction.toStockKey().cacheKey()]
             TransactionUiState(
@@ -142,7 +144,7 @@ internal fun transactionListUiStates(
             accountId = accountId,
             isLoading = false,
             sections = buildTransactionDateSections(snapshot, accountId),
-            totalCount = snapshot.transactions.size
+            totalCount = snapshot.transactions.count { !it.isAccountMerge }
         )
     }
 }.combine(searchQueries) { state, query ->

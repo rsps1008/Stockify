@@ -24,7 +24,8 @@ internal class HistoricalLongPositionTimeline(
         )
     }
     private var nextIndex = 0
-    private val positions = mutableMapOf<Int, AccountPositionState>()
+    private val positions = mutableMapOf<TransactionReplayKey, AccountPositionState>()
+    private val replayGroups = TransactionReplayGroups()
     private var totalBuyExpense = 0.0
     private var totalSellIncome = 0.0
     private var totalSellNetIncome = 0.0
@@ -74,8 +75,15 @@ internal class HistoricalLongPositionTimeline(
     fun transactionsAtCurrentDate(): List<StockTransaction> = orderedTransactions.subList(0, nextIndex)
 
     private fun apply(transaction: StockTransaction) {
-        val position = positions.getOrPut(transaction.accountId) { AccountPositionState() }
+        val position = positions.getOrPut(replayGroups.key(transaction)) { AccountPositionState() }
         when (transaction.type) {
+            ACCOUNT_MERGE_TYPE -> replayGroups.merge(transaction)?.let { (source, _) ->
+                positions.remove(source)?.let {
+                    position.shares += it.shares
+                    position.buySharesTotal += it.buySharesTotal
+                    position.sellSharesTotal += it.sellSharesTotal
+                }
+            }
             "買進", "融資買進" -> {
                 position.shares += transaction.buyShares
                 position.buySharesTotal += transaction.buyShares

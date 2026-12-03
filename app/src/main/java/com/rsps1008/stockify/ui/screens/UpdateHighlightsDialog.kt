@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -54,30 +55,28 @@ fun UpdateHighlightsDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "1.7.5 更新重點",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "帳戶管理與個股資訊更方便。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "$UPDATE_HIGHLIGHTS_VERSION 有什麼新功能？",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
         },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 UpdateHighlightCard(
+                    icon = Icons.Filled.SwapHoriz,
+                    title = "把股票紀錄搬到另一個帳戶",
+                    description = "在「管理帳戶」可一次搬所有股票紀錄，也可從個股明細只搬一檔。兩邊都有同一檔時，可以先看合併後的股數和成本。"
+                )
+                UpdateHighlightCard(
                     icon = Icons.Filled.AccountBalance,
-                    title = "帳戶排序",
-                    description = "在帳戶管理中拖曳調整順序，帳戶備份也會保存排序。"
+                    title = "把常用帳戶排到前面",
+                    description = "在「管理帳戶」按住帳戶左側的圖示拖動。備份帳戶時，也會記住這個順序。"
                 )
                 UpdateHighlightCard(
                     icon = Icons.Filled.PieChart,
-                    title = "個股市值與成本切換",
-                    description = "在個股明細點選持股市值或成本，即可查看目前帳戶範圍的金額。"
+                    title = "點一下，切換市值和成本",
+                    description = "在個股明細點一下「持股市值/成本」，就能切換查看手上股票的市值和成本。"
                 )
             }
         },

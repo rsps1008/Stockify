@@ -19,6 +19,8 @@ import com.rsps1008.stockify.ui.screens.HoldingsScreen
 import com.rsps1008.stockify.ui.screens.YahooWebViewScreen
 import com.rsps1008.stockify.ui.screens.SettingsScreen
 import com.rsps1008.stockify.ui.screens.StockDetailScreen
+import com.rsps1008.stockify.ui.screens.StockRecordTransferScreen
+import com.rsps1008.stockify.data.StockKey
 import com.rsps1008.stockify.ui.screens.TransactionDetailScreen
 import com.rsps1008.stockify.ui.screens.TransactionsScreen
 
@@ -105,6 +107,35 @@ fun NavGraph(
             val market = backStackEntry.arguments?.getString("market")
             LogScreenEntry("StockDetailScreen", "stockCode=$stockCode, market=${market ?: "inferred"}")
             StockDetailScreen(stockCode = stockCode, market = market, navController = navController)
+        }
+        composable(
+            route = Screen.StockRecordTransfer.route,
+            arguments = listOf(
+                navArgument("sourceId") { type = NavType.IntType },
+                navArgument("stockCode") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("market") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { entry ->
+            val arguments = entry.arguments
+            val code = arguments?.getString("stockCode")
+            val market = arguments?.getString("market")
+            StockRecordTransferScreen(
+                initialSourceId = arguments?.getInt("sourceId") ?: 0,
+                stock = if (code != null && market != null) StockKey(market, code) else null,
+                onBack = { navController.popBackStack() },
+                onViewDestination = {
+                    if (code == null) navController.popBackStack(Screen.Holdings.route, inclusive = false)
+                    else navController.popBackStack()
+                }
+            )
         }
         composable(
             route = Screen.TransactionDetail.route,
