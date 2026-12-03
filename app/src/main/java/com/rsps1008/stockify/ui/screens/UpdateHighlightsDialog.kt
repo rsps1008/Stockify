@@ -26,7 +26,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal const val UPDATE_HIGHLIGHTS_VERSION = "1.7.5"
+internal const val UPDATE_HIGHLIGHTS_VERSION = "1.8.0"
 
 internal fun shouldShowUpdateHighlights(
     currentVersion: String,
