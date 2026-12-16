@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rsps1008.stockify.BuildConfig
+import androidx.compose.ui.res.stringResource
 import com.rsps1008.stockify.R
 import com.rsps1008.stockify.StockifyApplication
 import com.rsps1008.stockify.data.CalculationRoundingMode
@@ -89,6 +90,7 @@ fun SettingsScreen() {
     val preDeductSellFees by viewModel.preDeductSellFees.collectAsState()
     val partialSalesAsRealized by viewModel.partialSalesAsRealized.collectAsState()
     val excludeDividendIncomeFromReturns by viewModel.excludeDividendIncomeFromReturns.collectAsState()
+    val includeFutureTransactions by viewModel.includeFutureTransactions.collectAsState()
     val returnRateMode by viewModel.returnRateMode.collectAsState()
     val calculationRoundingMode by viewModel.calculationRoundingMode.collectAsState()
     val fetchInterval by viewModel.fetchInterval.collectAsState()
@@ -340,6 +342,28 @@ fun SettingsScreen() {
                             Switch(
                                 checked = excludeDividendIncomeFromReturns,
                                 onCheckedChange = viewModel::setExcludeDividendIncomeFromReturns
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.setting_include_future_transactions_title),
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    stringResource(R.string.setting_include_future_transactions_description),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = includeFutureTransactions,
+                                onCheckedChange = viewModel::setIncludeFutureTransactions
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))

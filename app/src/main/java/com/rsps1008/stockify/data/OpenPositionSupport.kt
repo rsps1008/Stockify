@@ -9,19 +9,32 @@ private const val OPEN_POSITION_EPSILON = 1e-6
  */
 internal fun openStockKeysAt(
     transactions: List<StockTransaction>,
-    valuationDate: Long
+    valuationDate: Long,
+    includeFutureTransactions: Boolean = false
 ): Set<String> {
     return transactions
         .groupBy { it.toStockKey().cacheKey() }
-        .filterValues { it.hasOpenPositionAt(valuationDate) }
+        .filterValues { it.hasOpenPositionAt(valuationDate, includeFutureTransactions) }
         .keys
 }
 
-internal fun List<StockTransaction>.hasOpenPositionAt(valuationDate: Long): Boolean {
-    val longSummary = HoldingCalculationSupport.replayLongPosition(this, valuationDate)
+internal fun List<StockTransaction>.hasOpenPositionAt(
+    valuationDate: Long,
+    includeFutureTransactions: Boolean = false
+): Boolean {
+    val transactionCutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+        valuationDateMillis = valuationDate,
+        context = TransactionValuationContext.CURRENT,
+        includeFutureTransactions = includeFutureTransactions
+    )
+    val longSummary = HoldingCalculationSupport.replayLongPosition(this, transactionCutoffMillis)
     if (longSummary.shares > OPEN_POSITION_EPSILON) return true
 
-    val marginSummary = MarginCalculationSupport.calculate(this, valuationDate)
+    val marginSummary = MarginCalculationSupport.calculate(
+        transactions = this,
+        valuationDate = valuationDate,
+        transactionCutoffMillis = transactionCutoffMillis
+    )
     if (marginSummary.outstandingPrincipal > OPEN_POSITION_EPSILON ||
         marginSummary.accruedInterest > OPEN_POSITION_EPSILON
     ) {
@@ -29,6 +42,10 @@ internal fun List<StockTransaction>.hasOpenPositionAt(valuationDate: Long): Bool
     }
 
     return ShortSellingCalculationSupport
-        .calculate(this, valuationDate)
+        .calculate(
+            transactions = this,
+            valuationDate = valuationDate,
+            transactionCutoffMillis = transactionCutoffMillis
+        )
         .outstandingShares > OPEN_POSITION_EPSILON
 }

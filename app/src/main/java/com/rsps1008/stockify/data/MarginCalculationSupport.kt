@@ -47,12 +47,13 @@ object MarginCalculationSupport {
         transactions: List<StockTransaction>,
         valuationDate: Long,
         dayCount: Int = 365,
-        transactionsAreOrdered: Boolean = false
+        transactionsAreOrdered: Boolean = false,
+        transactionCutoffMillis: Long = valuationDate
     ): MarginSummary = HistoricalTimeline(
         transactions = transactions,
         dayCount = dayCount,
         transactionsAreOrdered = transactionsAreOrdered
-    ).advanceTo(valuationDate)
+    ).advanceTo(valuationDate, transactionCutoffMillis)
 
     /**
      * Replays each ordered transaction once and only accrues lots between
@@ -80,12 +81,15 @@ object MarginCalculationSupport {
         private var selfFundedCapital = 0.0
         private var cashBalance = 0.0
 
-        fun advanceTo(valuationDate: Long): MarginSummary {
+        fun advanceTo(
+            valuationDate: Long,
+            transactionCutoffMillis: Long = valuationDate
+        ): MarginSummary {
             require(valuationDate >= lastValuationDate) {
                 "融資歷史回放日期必須遞增"
             }
-            while (nextIndex < orderedTransactions.size && orderedTransactions[nextIndex].date <= valuationDate) {
-                apply(orderedTransactions[nextIndex])
+            while (nextIndex < orderedTransactions.size && orderedTransactions[nextIndex].date <= transactionCutoffMillis) {
+                apply(orderedTransactions[nextIndex], valuationDate)
                 nextIndex++
             }
             lots.values.forEach { accrueUntil(it, valuationDate) }
@@ -93,8 +97,8 @@ object MarginCalculationSupport {
             return summary()
         }
 
-        private fun apply(tx: StockTransaction) {
-            lots.values.forEach { accrueUntil(it, tx.date) }
+        private fun apply(tx: StockTransaction, valuationDate: Long) {
+            lots.values.forEach { accrueUntil(it, minOf(tx.date, valuationDate)) }
             when (tx.type) {
                 "融資買進" -> {
                     val id = tx.marginLotId.ifBlank { "legacy-${tx.id}" }
@@ -129,7 +133,7 @@ object MarginCalculationSupport {
                 (tx.marginRepayment > 0.0 || tx.marginActualInterest > 0.0)
             if (isMarginRepayment) {
                 lots[tx.toLotKey(tx.marginRepaymentLotId)]?.let { lot ->
-                    accrueUntil(lot, tx.date)
+                    accrueUntil(lot, minOf(tx.date, valuationDate))
                     val principalBeforeRepayment = lot.remainingPrincipal
                     if (tx.marginActualInterest > 0.0) {
                         lot.actualInterestPaid += tx.marginActualInterest
@@ -149,7 +153,7 @@ object MarginCalculationSupport {
                     if (tx.marginRepayment > 0.0) {
                         lot.remainingPrincipal = (lot.remainingPrincipal - tx.marginRepayment).coerceAtLeast(0.0)
                     }
-                    lot.lastAccrualDate = tx.date
+                    lot.lastAccrualDate = maxOf(lot.lastAccrualDate, minOf(tx.date, valuationDate))
                 }
                 if (tx.type == "融資還款") cashBalance -= tx.marginRepayment + tx.marginActualInterest
             } else if (tx.marginActualInterest > 0.0 && tx.type != "賣出") {

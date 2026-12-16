@@ -6,6 +6,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
+ * Distinguishes current portfolio/holding valuation from historical point-in-time replay.
+ */
+enum class TransactionValuationContext {
+    CURRENT,
+    HISTORICAL
+}
+
+/**
  * Preserves the date-only meaning of transaction timestamps.
  *
  * Transactions are stored at the start of the selected day in the device time zone.
@@ -13,6 +21,16 @@ import java.time.format.DateTimeFormatter
  * directly can move a transaction to an adjacent market date.
  */
 object TransactionDateSupport {
+    fun effectiveTransactionCutoffMillis(
+        valuationDateMillis: Long,
+        context: TransactionValuationContext,
+        includeFutureTransactions: Boolean
+    ): Long = when (context) {
+        TransactionValuationContext.CURRENT ->
+            if (includeFutureTransactions) Long.MAX_VALUE else valuationDateMillis
+        TransactionValuationContext.HISTORICAL -> valuationDateMillis
+    }
+
     fun replayCutoffMillis(
         isoDate: String,
         storageZoneId: ZoneId = ZoneId.systemDefault()

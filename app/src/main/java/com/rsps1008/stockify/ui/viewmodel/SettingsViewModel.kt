@@ -295,6 +295,10 @@ class SettingsViewModel(
         settingsDataStore.excludeDividendIncomeFromReturnsFlow
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
+    val includeFutureTransactions: StateFlow<Boolean> =
+        settingsDataStore.includeFutureTransactionsFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
     val returnRateMode: StateFlow<ReturnRateMode> = settingsDataStore.returnRateModeFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ReturnRateMode.REMAINING_POSITION)
 
@@ -2098,6 +2102,12 @@ class SettingsViewModel(
     fun setExcludeDividendIncomeFromReturns(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setExcludeDividendIncomeFromReturns(enabled)
+        }
+    }
+
+    fun setIncludeFutureTransactions(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setIncludeFutureTransactions(enabled)
         }
     }
 

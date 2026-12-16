@@ -97,5 +97,12 @@ class OpenPositionSupportTest {
         )
 
         assertFalse(openStockKeysAt(listOf(futureBuy), valuationDate = 99L).contains("TW:2330"))
+        assertTrue(
+            openStockKeysAt(
+                listOf(futureBuy),
+                valuationDate = 99L,
+                includeFutureTransactions = true
+            ).contains("TW:2330")
+        )
     }
 }

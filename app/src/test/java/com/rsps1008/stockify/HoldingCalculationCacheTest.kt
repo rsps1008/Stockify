@@ -45,7 +45,8 @@ class HoldingCalculationCacheTest {
             base.copy(sharedFeeSettings = AccountFeeSettings(0.3, 20, 1)),
             base.copy(returnRateMode = ReturnRateMode.XIRR), base.copy(currentDateMillis = 2000L),
             base.copy(marginDayCount = 360), base.copy(includeProfitLossBreakdown = true),
-            base.copy(excludeDividendIncomeFromReturns = true)
+            base.copy(excludeDividendIncomeFromReturns = true),
+            base.copy(includeFutureTransactions = true)
         )
         changed.forEach { input ->
             val cache = HoldingCalculationCache()

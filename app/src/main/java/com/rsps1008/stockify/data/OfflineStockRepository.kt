@@ -24,6 +24,7 @@ class OfflineStockRepository(
     private data class HoldingInfoSettings(
         val preDeductSellFees: Boolean,
         val excludeDividendIncomeFromReturns: Boolean,
+        val includeFutureTransactions: Boolean,
         val returnRateMode: ReturnRateMode,
         val marginDayCount: Int,
         val feeSettingsByAccount: Map<Int, AccountFeeSettings>,
@@ -66,6 +67,7 @@ class OfflineStockRepository(
             valuationClock,
             settingsDataStore.partialSalesAsRealizedFlow.distinctUntilChanged(),
             settingsDataStore.excludeDividendIncomeFromReturnsFlow.distinctUntilChanged(),
+            settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged(),
         ) { values ->
             val stocks = values[0] as List<Stock>
             val transactionsByStock = values[1] as Map<String, List<StockTransaction>>
@@ -82,6 +84,12 @@ class OfflineStockRepository(
             val currentDateMillis = values[12] as Long
             val partialSalesAsRealized = values[13] as Boolean
             val excludeDividendIncomeFromReturns = values[14] as Boolean
+            val includeFutureTransactions = values[15] as Boolean
+            val transactionCutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+                valuationDateMillis = currentDateMillis,
+                context = TransactionValuationContext.CURRENT,
+                includeFutureTransactions = includeFutureTransactions
+            )
             val sharedFeeSettings = AccountFeeSettings(sharedFeeDiscount, minFeeRegular, minFeeOddLot)
             val feeSettingsByAccount = accountFeeSettings(
                 accounts,
@@ -91,7 +99,7 @@ class OfflineStockRepository(
             )
             val mode = HomeDisplayMode.normalize(homeDisplayMode)
             val transactedStocks = stocks.filter { stock ->
-                transactionsByStock[stock.toStockKey().cacheKey()]?.any { it.date <= currentDateMillis } == true
+                transactionsByStock[stock.toStockKey().cacheKey()]?.any { it.date <= transactionCutoffMillis } == true
             }
 
             val filteredStocks = when (mode) {
@@ -123,7 +131,8 @@ class OfflineStockRepository(
                     currentDateMillis = currentDateMillis,
                     marginDayCount = marginDayCount,
                     includeProfitLossBreakdown = partialSalesAsRealized,
-                    excludeDividendIncomeFromReturns = excludeDividendIncomeFromReturns
+                    excludeDividendIncomeFromReturns = excludeDividendIncomeFromReturns,
+                    includeFutureTransactions = includeFutureTransactions
                 )
                 return holdingCache.getOrCalculate(inputs, ::calculateHoldingInfo)
             }
@@ -187,6 +196,19 @@ class OfflineStockRepository(
                         )
                     }
                     val holdingSharesByKey = holdingInfos.associate { it.stock.toStockKey().cacheKey() to it.shares }
+                    val portfolioXirrTerminalDateMillis = if (includeFutureTransactions) {
+                        filteredStocks
+                            .asSequence()
+                            .flatMap { stock ->
+                                transactionsByStock[stock.toStockKey().cacheKey()].orEmpty().asSequence()
+                            }
+                            .filter { it.date <= transactionCutoffMillis }
+                            .maxOfOrNull { transactionDateMapper(it.date) }
+                            ?.let { maxOf(currentDateMillis, it) }
+                            ?: currentDateMillis
+                    } else {
+                        currentDateMillis
+                    }
                     val portfolioCashFlows = filteredStocks.flatMap { stock ->
                         val stockKey = stock.toStockKey().cacheKey()
                         val stockTransactions = transactionsByStock[stockKey].orEmpty()
@@ -201,8 +223,10 @@ class OfflineStockRepository(
                             currencyRate = rate,
                             marginDayCount = marginDayCount,
                             includeDividendIncome = !excludeDividendIncomeFromReturns,
+                            includeFutureTransactions = includeFutureTransactions,
                             transactionDateMapper = transactionDateMapper,
-                            transactionsAreOrdered = true
+                            transactionsAreOrdered = true,
+                            terminalDateMillis = portfolioXirrTerminalDateMillis
                         )
                     }
                     ReturnRateCalculator.calculateXirrPercentage(
@@ -262,6 +286,7 @@ class OfflineStockRepository(
             HoldingInfoSettings(
                 preDeductSellFees = preDeductSellFees,
                 excludeDividendIncomeFromReturns = false,
+                includeFutureTransactions = false,
                 returnRateMode = returnRateMode,
                 marginDayCount = marginDayCount,
                 feeSettingsByAccount = accountFeeSettings(
@@ -276,6 +301,9 @@ class OfflineStockRepository(
         val holdingInfoSettingsFlow = baseHoldingInfoSettingsFlow
             .combine(settingsDataStore.excludeDividendIncomeFromReturnsFlow.distinctUntilChanged()) { settings, exclude ->
                 settings.copy(excludeDividendIncomeFromReturns = exclude)
+            }
+            .combine(settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged()) { settings, includeFuture ->
+                settings.copy(includeFutureTransactions = includeFuture)
             }
 
         return combine(
@@ -308,7 +336,8 @@ class OfflineStockRepository(
                     returnRateMode = returnRateMode,
                     currentDateMillis = currentDateMillis,
                     marginDayCount = marginDayCount,
-                    excludeDividendIncomeFromReturns = settings.excludeDividendIncomeFromReturns
+                    excludeDividendIncomeFromReturns = settings.excludeDividendIncomeFromReturns,
+                    includeFutureTransactions = settings.includeFutureTransactions
                 ))
             }
         }.flowOn(Dispatchers.Default)
@@ -336,14 +365,20 @@ class OfflineStockRepository(
     private fun calculateHoldingInfo(inputs: HoldingCalculationInputs): HoldingInfo {
         val (stock, transactions, currentPrice, dailyChange, dailyChangePercentage, limitState,
             preDeductSellFees, feeSettingsByAccount, sharedFeeSettings, returnRateMode,
-            currentDateMillis, marginDayCount, includeProfitLossBreakdown, excludeDividendIncomeFromReturns) = inputs
+            currentDateMillis, marginDayCount, includeProfitLossBreakdown,
+            excludeDividendIncomeFromReturns, includeFutureTransactions) = inputs
+        val transactionCutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+            valuationDateMillis = currentDateMillis,
+            context = TransactionValuationContext.CURRENT,
+            includeFutureTransactions = includeFutureTransactions
+        )
         val effectiveTransactions = HoldingCalculationSupport.transactionsAtOrBefore(
             transactions,
-            currentDateMillis
+            transactionCutoffMillis
         )
         val replay = HoldingCalculationSupport.replayLongPosition(
             effectiveTransactions,
-            currentDateMillis,
+            transactionCutoffMillis,
             transactionsAreOrdered = true
         )
         val shares = replay.shares
@@ -371,13 +406,15 @@ class OfflineStockRepository(
             transactions = effectiveTransactions,
             valuationDate = currentDateMillis,
             dayCount = marginDayCount,
-            transactionsAreOrdered = true
+            transactionsAreOrdered = true,
+            transactionCutoffMillis = transactionCutoffMillis
         )
         val shortSummary = ShortSellingCalculationSupport.calculate(
             transactions = effectiveTransactions,
             valuationDate = currentDateMillis,
             dayCount = marginDayCount,
-            transactionsAreOrdered = true
+            transactionsAreOrdered = true,
+            transactionCutoffMillis = transactionCutoffMillis
         )
         val shortMarketLiability = shortSummary.outstandingShares * currentPrice
         val hasMarginPurchase = effectiveTransactions.any { it.type == "融資買進" }
@@ -414,7 +451,7 @@ class OfflineStockRepository(
                 currentPrice = currentPrice,
                 feeSettingsByAccount = feeSettingsByAccount,
                 sharedFeeSettings = sharedFeeSettings,
-                valuationDate = currentDateMillis,
+                valuationDate = transactionCutoffMillis,
             )
             val taxRate = if (stock.stockType == "ETF") 0.001 else 0.003
             val sellTax = marketValue * taxRate
@@ -434,7 +471,8 @@ class OfflineStockRepository(
                 legacyTotalProfitLoss = totalPL,
                 marginSummary = marginSummary,
                 marginDayCount = marginDayCount,
-                includeDividendIncome = !excludeDividendIncomeFromReturns
+                includeDividendIncome = !excludeDividendIncomeFromReturns,
+                transactionCutoffMillis = transactionCutoffMillis
             )
         } else {
             null
@@ -460,6 +498,7 @@ class OfflineStockRepository(
                     marginSummary = marginSummary,
                     shortSummary = shortSummary,
                     includeDividendIncome = !excludeDividendIncomeFromReturns,
+                    includeFutureTransactions = includeFutureTransactions,
                     transactionDateMapper = { transactionDate ->
                         TransactionDateSupport.moveToZoneDateStartMillis(
                             transactionDate,
@@ -544,13 +583,28 @@ class OfflineStockRepository(
         marginSummary: MarginSummary? = null,
         shortSummary: ShortSellingSummary? = null,
         includeDividendIncome: Boolean = true,
+        includeFutureTransactions: Boolean = false,
         transactionDateMapper: (Long) -> Long = { it },
-        transactionsAreOrdered: Boolean = false
+        transactionsAreOrdered: Boolean = false,
+        terminalDateMillis: Long? = null
     ): List<CashFlow> {
+        val transactionCutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+            valuationDateMillis = currentDateMillis,
+            context = TransactionValuationContext.CURRENT,
+            includeFutureTransactions = includeFutureTransactions
+        )
         val effectiveTransactions = if (transactionsAreOrdered) {
-            transactions.filter { it.date <= currentDateMillis }
+            transactions.filter { it.date <= transactionCutoffMillis }
         } else {
-            HoldingCalculationSupport.transactionsAtOrBefore(transactions, currentDateMillis)
+            HoldingCalculationSupport.transactionsAtOrBefore(transactions, transactionCutoffMillis)
+        }
+        val xirrTerminalDateMillis = terminalDateMillis ?: if (includeFutureTransactions) {
+            effectiveTransactions
+                .maxOfOrNull { transactionDateMapper(it.date) }
+                ?.let { maxOf(currentDateMillis, it) }
+                ?: currentDateMillis
+        } else {
+            currentDateMillis
         }
         val cashFlows = effectiveTransactions.mapNotNull { transaction ->
             when (transaction.type) {
@@ -575,7 +629,8 @@ class OfflineStockRepository(
             transactions = effectiveTransactions,
             valuationDate = currentDateMillis,
             dayCount = marginDayCount,
-            transactionsAreOrdered = true
+            transactionsAreOrdered = true,
+            transactionCutoffMillis = transactionCutoffMillis
         )
         cashFlows += ShortSellingCalculationSupport.buildXirrCashFlows(
             transactions = effectiveTransactions,
@@ -584,13 +639,15 @@ class OfflineStockRepository(
             dayCount = marginDayCount,
             shortSummary = shortSummary,
             transactionDateMapper = transactionDateMapper,
-            transactionsAreOrdered = true
+            transactionsAreOrdered = true,
+            transactionCutoffMillis = transactionCutoffMillis,
+            terminalDate = xirrTerminalDateMillis
         ).map { it.copy(amount = it.amount * currencyRate) }
 
         val hasValuedPosition = shares > 0.0 && currentPrice > 0.0
         val hasMarginDebt = margin.outstandingPrincipal > 0.0 || margin.accruedInterest > 0.0
         if (hasValuedPosition || hasMarginDebt) {
-            cashFlows.add(CashFlow(currentDateMillis, (shares * currentPrice - margin.outstandingPrincipal - margin.accruedInterest) * currencyRate))
+            cashFlows.add(CashFlow(xirrTerminalDateMillis, (shares * currentPrice - margin.outstandingPrincipal - margin.accruedInterest) * currencyRate))
         }
 
         return cashFlows

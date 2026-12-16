@@ -50,12 +50,13 @@ object ShortSellingCalculationSupport {
         transactions: List<StockTransaction>,
         valuationDate: Long,
         dayCount: Int = 365,
-        transactionsAreOrdered: Boolean = false
+        transactionsAreOrdered: Boolean = false,
+        transactionCutoffMillis: Long = valuationDate
     ): ShortSellingSummary = HistoricalTimeline(
         transactions = transactions,
         dayCount = dayCount,
         transactionsAreOrdered = transactionsAreOrdered
-    ).advanceTo(valuationDate)
+    ).advanceTo(valuationDate, transactionCutoffMillis)
 
     /**
      * Replays each ordered transaction once and accrues open short lots only
@@ -84,12 +85,15 @@ object ShortSellingCalculationSupport {
         private var compensationExpense = 0.0
         private var cumulativeOpenedPrincipal = 0.0
 
-        fun advanceTo(valuationDate: Long): ShortSellingSummary {
+        fun advanceTo(
+            valuationDate: Long,
+            transactionCutoffMillis: Long = valuationDate
+        ): ShortSellingSummary {
             require(valuationDate >= lastValuationDate) {
                 "融券歷史回放日期必須遞增"
             }
-            while (nextIndex < orderedTransactions.size && orderedTransactions[nextIndex].date <= valuationDate) {
-                apply(orderedTransactions[nextIndex])
+            while (nextIndex < orderedTransactions.size && orderedTransactions[nextIndex].date <= transactionCutoffMillis) {
+                apply(orderedTransactions[nextIndex], valuationDate)
                 nextIndex++
             }
             lots.values.forEach { accrue(it, valuationDate) }
@@ -97,8 +101,8 @@ object ShortSellingCalculationSupport {
             return summary()
         }
 
-        private fun apply(tx: StockTransaction) {
-            lots.values.forEach { accrue(it, tx.date) }
+        private fun apply(tx: StockTransaction, valuationDate: Long) {
+            lots.values.forEach { accrue(it, minOf(tx.date, valuationDate)) }
             when (tx.type) {
                 ACCOUNT_MERGE_TYPE -> replayGroups.merge(tx)
                 "融券賣出" -> {
@@ -298,22 +302,26 @@ object ShortSellingCalculationSupport {
         dayCount: Int = 365,
         shortSummary: ShortSellingSummary? = null,
         transactionDateMapper: (Long) -> Long = { it },
-        transactionsAreOrdered: Boolean = false
+        transactionsAreOrdered: Boolean = false,
+        transactionCutoffMillis: Long = valuationDate,
+        terminalDate: Long = valuationDate
     ): List<CashFlow> {
         val summary = shortSummary ?: calculate(
             transactions = transactions,
             valuationDate = valuationDate,
             dayCount = dayCount,
-            transactionsAreOrdered = transactionsAreOrdered
+            transactionsAreOrdered = transactionsAreOrdered,
+            transactionCutoffMillis = transactionCutoffMillis
         )
         return HistoricalXirrTimeline(
             transactions = transactions,
             transactionDateMapper = transactionDateMapper,
             transactionsAreOrdered = transactionsAreOrdered
         ).cashFlowsAt(
-            valuationDate = valuationDate,
+            valuationDate = transactionCutoffMillis,
             currentPrice = currentPrice,
-            shortSummary = summary
+            shortSummary = summary,
+            terminalDate = terminalDate
         )
     }
 

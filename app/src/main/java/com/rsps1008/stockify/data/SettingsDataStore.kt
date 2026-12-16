@@ -119,6 +119,7 @@ class SettingsDataStore private constructor(
     private val preDeductSellFeesKey = booleanPreferencesKey("pre_deduct_sell_fees")
     private val partialSalesAsRealizedKey = booleanPreferencesKey("partial_sales_as_realized")
     private val excludeDividendIncomeFromReturnsKey = booleanPreferencesKey("exclude_dividend_income_from_returns")
+    private val includeFutureTransactionsKey = booleanPreferencesKey("include_future_transactions")
     private val useCumulativeReturnRateKey = booleanPreferencesKey("use_cumulative_return_rate")
     private val returnRateModeKey = stringPreferencesKey("return_rate_mode")
     private val realtimeStockInfoCacheKey = stringPreferencesKey("realtime_stock_info_cache")
@@ -245,6 +246,11 @@ class SettingsDataStore private constructor(
     val excludeDividendIncomeFromReturnsFlow: Flow<Boolean> = dataStoreInstance.data
         .map { preferences ->
             preferences[excludeDividendIncomeFromReturnsKey] ?: false
+        }
+
+    val includeFutureTransactionsFlow: Flow<Boolean> = dataStoreInstance.data
+        .map { preferences ->
+            preferences[includeFutureTransactionsKey] ?: false
         }
 
     val lastUpdateHighlightsVersionFlow: Flow<String?> = dataStoreInstance.data
@@ -745,6 +751,12 @@ class SettingsDataStore private constructor(
     suspend fun setExcludeDividendIncomeFromReturns(enabled: Boolean) {
         dataStoreInstance.edit {
             it[excludeDividendIncomeFromReturnsKey] = enabled
+        }
+    }
+
+    suspend fun setIncludeFutureTransactions(enabled: Boolean) {
+        dataStoreInstance.edit {
+            it[includeFutureTransactionsKey] = enabled
         }
     }
 

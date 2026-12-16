@@ -105,9 +105,10 @@ class RealtimeStockDataService(
     }.distinctUntilChanged()
     private val openPositionStockKeys: StateFlow<Set<String>?> = combine(
         stockDao.getAllTransactions(),
-        valuationDateFlow
-    ) { transactions, _ ->
-        openStockKeysAt(transactions, System.currentTimeMillis())
+        valuationDateFlow,
+        settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged()
+    ) { transactions, _, includeFutureTransactions ->
+        openStockKeysAt(transactions, System.currentTimeMillis(), includeFutureTransactions)
     }
         .stateIn(scope, SharingStarted.Eagerly, null)
     private var fetchCount = 0

@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import java.io.File
@@ -56,6 +57,36 @@ class SettingsDataStoreCacheRecoveryTest {
         assertEquals(true, settingsDataStore.partialSalesAsRealizedFlow.first())
 
         scope.cancel()
+    }
+
+    @Test
+    fun includeFutureTransactionsDefaultsToOffAndPersistsAcrossReopen() = runBlocking {
+        val testFile = File(tempFolder.root, "include-future.preferences_pb")
+        val scope1 = CoroutineScope(Dispatchers.IO + Job())
+        val dataStore1 = PreferenceDataStoreFactory.create(scope = scope1, produceFile = { testFile })
+        val settings1 = SettingsDataStore(dataStore1)
+
+        assertFalse(settings1.includeFutureTransactionsFlow.first())
+        settings1.setIncludeFutureTransactions(true)
+        assertEquals(true, settings1.includeFutureTransactionsFlow.first())
+        scope1.coroutineContext[Job]!!.cancelAndJoin()
+
+        val reopenedFile = File(tempFolder.root, "include-future-reopened.preferences_pb")
+        testFile.copyTo(reopenedFile, overwrite = true)
+
+        val scope2 = CoroutineScope(Dispatchers.IO + Job())
+        val dataStore2 = PreferenceDataStoreFactory.create(scope = scope2, produceFile = { reopenedFile })
+        val settings2 = SettingsDataStore(dataStore2)
+        assertEquals(true, settings2.includeFutureTransactionsFlow.first())
+        scope2.coroutineContext[Job]!!.cancelAndJoin()
+
+        val toggleOffFile = File(tempFolder.root, "include-future-off.preferences_pb")
+        val scope3 = CoroutineScope(Dispatchers.IO + Job())
+        val dataStore3 = PreferenceDataStoreFactory.create(scope = scope3, produceFile = { toggleOffFile })
+        val settings3 = SettingsDataStore(dataStore3)
+        settings3.setIncludeFutureTransactions(false)
+        assertFalse(settings3.includeFutureTransactionsFlow.first())
+        scope3.coroutineContext[Job]!!.cancelAndJoin()
     }
 
     @Test

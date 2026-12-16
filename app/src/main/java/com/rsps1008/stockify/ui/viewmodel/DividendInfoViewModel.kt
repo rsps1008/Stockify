@@ -7,12 +7,15 @@ import com.rsps1008.stockify.data.StockRepository
 import com.rsps1008.stockify.data.StockMarket
 import com.rsps1008.stockify.data.Stock
 import com.rsps1008.stockify.data.StockTransaction
+import com.rsps1008.stockify.data.TransactionDateSupport
 import com.rsps1008.stockify.data.TransactionListSnapshot
 import com.rsps1008.stockify.data.TransactionListRepository
+import com.rsps1008.stockify.data.TransactionValuationContext
 import com.rsps1008.stockify.data.stockCacheKey
 import com.rsps1008.stockify.data.toStockKey
 import com.rsps1008.stockify.data.dividend.DividendInfoCacheEntry
 import com.rsps1008.stockify.data.dividend.YahooDividendRepository
+import com.rsps1008.stockify.ui.screens.TransactionUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -56,6 +59,34 @@ internal data class LocalDividendSummary(
     val lastStockDividendDate: String? = null
 )
 
+internal fun buildLocalDividendSummary(
+    transactions: List<TransactionUiState>,
+    valuationDateMillis: Long,
+    includeFutureTransactions: Boolean,
+    locale: Locale = Locale.getDefault()
+): LocalDividendSummary {
+    val cutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+        valuationDateMillis = valuationDateMillis,
+        context = TransactionValuationContext.CURRENT,
+        includeFutureTransactions = includeFutureTransactions
+    )
+    val effectiveTransactions = transactions.filter { it.transaction.date <= cutoffMillis }
+    val lastCashTx = effectiveTransactions
+        .filter { it.transaction.type == "配息" }
+        .maxByOrNull { it.transaction.date }
+    val lastStockTx = effectiveTransactions
+        .filter { it.transaction.type == "配股" }
+        .maxByOrNull { it.transaction.date }
+
+    val sdf = SimpleDateFormat("yyyy/MM/dd", locale)
+    return LocalDividendSummary(
+        lastCashDividend = lastCashTx?.transaction?.cashDividend,
+        lastCashDividendDate = lastCashTx?.transaction?.date?.let { sdf.format(Date(it)) },
+        lastStockDividend = lastStockTx?.transaction?.stockDividend,
+        lastStockDividendDate = lastStockTx?.transaction?.date?.let { sdf.format(Date(it)) }
+    )
+}
+
 internal data class TransactionRevisionKey(
     val id: Int,
     val stockCode: String,
@@ -96,16 +127,22 @@ internal data class TaiwanStockRef(
 internal fun buildTaiwanStockRefs(
     snapshot: TransactionListSnapshot,
     accountId: Int,
-    valuationDateMillis: Long
+    valuationDateMillis: Long,
+    includeFutureTransactions: Boolean = false
 ): List<TaiwanStockRef> {
     val activeTransactions = if (accountId == 0) {
         snapshot.transactions
     } else {
         snapshot.transactions.filter { it.accountId == accountId }
     }
+    val cutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
+        valuationDateMillis = valuationDateMillis,
+        context = TransactionValuationContext.CURRENT,
+        includeFutureTransactions = includeFutureTransactions
+    )
     val activeStockKeys = activeTransactions
         .asSequence()
-        .filter { it.date <= valuationDateMillis }
+        .filter { it.date <= cutoffMillis }
         .map { it.toStockKey().cacheKey() }
         .toSet()
 
@@ -132,6 +169,7 @@ class DividendInfoViewModel(
 
     private var latestTaiwanStocks: List<TaiwanStockRef> = emptyList()
     private var latestAccountId: Int = 0
+    private var latestIncludeFutureTransactions: Boolean = false
     private var currentGeneration: Long = 0L
     private var refreshJob: Job? = null
     private val yahooRequestSemaphore = Semaphore(permits = 3)
@@ -146,15 +184,17 @@ class DividendInfoViewModel(
         viewModelScope.launch {
             combine(
                 transactionListRepository.snapshot,
-                settingsDataStore.activeAccountIdFlow.distinctUntilChanged()
-            ) { snapshot, activeAccountId ->
+                settingsDataStore.activeAccountIdFlow.distinctUntilChanged(),
+                settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged()
+            ) { snapshot, activeAccountId, includeFutureTransactions ->
                 if (snapshot.accountId != activeAccountId) {
-                    DividendRefreshScope(emptyList(), activeAccountId, emptyList())
+                    DividendRefreshScope(emptyList(), activeAccountId, includeFutureTransactions, emptyList())
                 } else {
                     val stocks = buildTaiwanStockRefs(
                         snapshot = snapshot,
                         accountId = activeAccountId,
-                        valuationDateMillis = System.currentTimeMillis()
+                        valuationDateMillis = System.currentTimeMillis(),
+                        includeFutureTransactions = includeFutureTransactions
                     )
                     val taiwanStockKeys = stocks
                         .map { stockCacheKey(StockMarket.TW, it.stockCode) }
@@ -163,13 +203,14 @@ class DividendInfoViewModel(
                         snapshot.transactions,
                         taiwanStockKeys
                     )
-                    DividendRefreshScope(stocks, activeAccountId, revisionSignature)
+                    DividendRefreshScope(stocks, activeAccountId, includeFutureTransactions, revisionSignature)
                 }
             }
                 .distinctUntilChanged()
                 .collect { scope ->
                     latestTaiwanStocks = scope.stocks
                     latestAccountId = scope.accountId
+                    latestIncludeFutureTransactions = scope.includeFutureTransactions
                     refreshJob?.cancel()
 
                     // Invalidate the previous account/transaction snapshot immediately;
@@ -188,32 +229,29 @@ class DividendInfoViewModel(
 
                     val generation = ++currentGeneration
                     refreshJob = viewModelScope.launch {
-                        loadAndRefreshScope(scope.stocks, scope.accountId, generation)
+                        loadAndRefreshScope(
+                            stocks = scope.stocks,
+                            accountId = scope.accountId,
+                            includeFutureTransactions = scope.includeFutureTransactions,
+                            generation = generation
+                        )
                     }
                 }
         }
     }
 
-    private suspend fun fetchLocalDividends(stockCode: String, accountId: Int): Result<LocalDividendSummary> {
+    private suspend fun fetchLocalDividends(
+        stockCode: String,
+        accountId: Int,
+        includeFutureTransactions: Boolean
+    ): Result<LocalDividendSummary> {
         return try {
             val transactions = stockRepository.getTransactionsForStock(stockCode, accountId).first()
-            val lastCashTx = transactions
-                .filter { it.transaction.type == "配息" }
-                .maxByOrNull { it.transaction.date }
-            val lastStockTx = transactions
-                .filter { it.transaction.type == "配股" }
-                .maxByOrNull { it.transaction.date }
-
-            val sdf = SimpleDateFormat("yyyy/MM/dd", Locale.getDefault())
-            val localCashDate = lastCashTx?.transaction?.date?.let { sdf.format(Date(it)) }
-            val localStockDate = lastStockTx?.transaction?.date?.let { sdf.format(Date(it)) }
-
             Result.success(
-                LocalDividendSummary(
-                    lastCashDividend = lastCashTx?.transaction?.cashDividend,
-                    lastCashDividendDate = localCashDate,
-                    lastStockDividend = lastStockTx?.transaction?.stockDividend,
-                    lastStockDividendDate = localStockDate
+                buildLocalDividendSummary(
+                    transactions = transactions,
+                    valuationDateMillis = System.currentTimeMillis(),
+                    includeFutureTransactions = includeFutureTransactions
                 )
             )
         } catch (e: CancellationException) {
@@ -226,6 +264,7 @@ class DividendInfoViewModel(
     private suspend fun loadAndRefreshScope(
         stocks: List<TaiwanStockRef>,
         accountId: Int,
+        includeFutureTransactions: Boolean,
         generation: Long
     ) {
         try {
@@ -237,7 +276,13 @@ class DividendInfoViewModel(
             // 1. Query latest local Room dividend transactions for each stock in parallel with error isolation
             val localDividends = coroutineScope {
                 stocks.map { stock ->
-                    async { stock.stockCode to fetchLocalDividends(stock.stockCode, accountId) }
+                    async {
+                        stock.stockCode to fetchLocalDividends(
+                            stockCode = stock.stockCode,
+                            accountId = accountId,
+                            includeFutureTransactions = includeFutureTransactions
+                        )
+                    }
                 }.awaitAll().toMap()
             }
 
@@ -297,7 +342,11 @@ class DividendInfoViewModel(
         accountId: Int,
         generation: Long
     ) {
-        val localResult = fetchLocalDividends(stock.stockCode, accountId)
+        val localResult = fetchLocalDividends(
+            stockCode = stock.stockCode,
+            accountId = accountId,
+            includeFutureTransactions = latestIncludeFutureTransactions
+        )
         val local = localResult.getOrNull()
         try {
             if (generation != currentGeneration || accountId != latestAccountId) return
@@ -446,6 +495,7 @@ class DividendInfoViewModel(
     private data class DividendRefreshScope(
         val stocks: List<TaiwanStockRef>,
         val accountId: Int,
+        val includeFutureTransactions: Boolean,
         val revisionSignature: List<TransactionRevisionKey>
     )
 }

@@ -68,9 +68,10 @@ object ProfitLossBreakdownSupport {
         legacyTotalProfitLoss: Double,
         marginSummary: MarginSummary,
         marginDayCount: Int,
-        includeDividendIncome: Boolean = true
+        includeDividendIncome: Boolean = true,
+        transactionCutoffMillis: Long = valuationDate
     ): ProfitLossBreakdown {
-        val orderedTransactions = HoldingCalculationSupport.transactionsAtOrBefore(transactions, valuationDate)
+        val orderedTransactions = HoldingCalculationSupport.transactionsAtOrBefore(transactions, transactionCutoffMillis)
         val longStates = mutableMapOf<TransactionReplayKey, LongState>()
         val replayGroups = TransactionReplayGroups()
         val shortLots = linkedMapOf<ShortLotKey, ShortLotState>()
@@ -95,7 +96,7 @@ object ProfitLossBreakdownSupport {
         }
 
         orderedTransactions.forEach { transaction ->
-            shortLots.values.forEach { accrueShortFee(it, transaction.date) }
+            shortLots.values.forEach { accrueShortFee(it, minOf(transaction.date, valuationDate)) }
 
             val positionKey = replayGroups.key(transaction)
             val longState = longStates.getOrPut(positionKey) { LongState() }

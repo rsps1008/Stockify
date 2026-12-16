@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">韭菜記帳本</string>
+    <string name="setting_include_future_transactions_title">納入未來日期的交易</string>
+    <string name="setting_include_future_transactions_description">開啟後，尚未到達交易日期的紀錄也會納入目前的持股、資產、股息及損益等相關計算。</string>
 </resources>

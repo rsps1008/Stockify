@@ -1,6 +1,7 @@
 package com.rsps1008.stockify
 
 import com.rsps1008.stockify.data.TransactionDateSupport
+import com.rsps1008.stockify.data.TransactionValuationContext
 import com.rsps1008.stockify.data.HistoricalLongPositionTimeline
 import com.rsps1008.stockify.data.StockTransaction
 import java.time.Instant
@@ -91,6 +92,43 @@ class TransactionDateSupportTest {
                 .atStartOfDay(newYork)
                 .toInstant()
                 .toEpochMilli()
+        )
+    }
+
+    @Test
+    fun effectiveTransactionCutoffMillisRespectsContextAndSetting() {
+        val now = 1_700_000_000_000L
+        assertEquals(
+            now,
+            TransactionDateSupport.effectiveTransactionCutoffMillis(
+                valuationDateMillis = now,
+                context = TransactionValuationContext.CURRENT,
+                includeFutureTransactions = false
+            )
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            TransactionDateSupport.effectiveTransactionCutoffMillis(
+                valuationDateMillis = now,
+                context = TransactionValuationContext.CURRENT,
+                includeFutureTransactions = true
+            )
+        )
+        assertEquals(
+            now,
+            TransactionDateSupport.effectiveTransactionCutoffMillis(
+                valuationDateMillis = now,
+                context = TransactionValuationContext.HISTORICAL,
+                includeFutureTransactions = false
+            )
+        )
+        assertEquals(
+            now,
+            TransactionDateSupport.effectiveTransactionCutoffMillis(
+                valuationDateMillis = now,
+                context = TransactionValuationContext.HISTORICAL,
+                includeFutureTransactions = true
+            )
         )
     }
 }
