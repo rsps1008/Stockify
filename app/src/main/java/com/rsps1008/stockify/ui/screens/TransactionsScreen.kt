@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.rsps1008.stockify.R
@@ -265,12 +267,21 @@ private fun TransactionsBody(
 
         if (uiState.isLoading || uiState.hasError || !hasItems) {
             if (compactLayout) {
+                TransactionsTopHeader(
+                    sortOrder = uiState.sortOrder,
+                    onSelectSortOrder = onSelectSortOrder
+                )
                 Spacer(modifier = Modifier.height(6.dp))
                 FilterChipsRow(
                     accountText = accountFilterText,
                     dateText = dateFilterText,
                     onAccountClick = { showAccountSheet = true },
                     onDateClick = { showDateSheet = true }
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                GroupModeSegmentedRow(
+                    selectedMode = uiState.groupMode,
+                    onSelectMode = onSelectGroupMode
                 )
             }
             Box(
@@ -338,15 +349,20 @@ private fun TransactionsBody(
                     TransactionsListHeader()
                 }
             }
+            val effectiveScopeHoldingsId = if (uiState.accountFilter == AccountFilter.FollowHoldings) {
+                uiState.holdingsActiveAccountId
+            } else {
+                0
+            }
             val listKey = remember(
                 uiState.accountFilter,
-                uiState.holdingsActiveAccountId,
+                effectiveScopeHoldingsId,
                 uiState.dateRangeFilter,
                 uiState.query,
                 uiState.groupMode,
                 uiState.sortOrder
             ) {
-                "${uiState.accountFilter}:${uiState.holdingsActiveAccountId}:${uiState.dateRangeFilter}:${uiState.query}:${uiState.groupMode}:${uiState.sortOrder}"
+                "${uiState.accountFilter}:$effectiveScopeHoldingsId:${uiState.dateRangeFilter}:${uiState.query}:${uiState.groupMode}:${uiState.sortOrder}"
             }
             key(listKey) {
                 val listState = rememberLazyListState()
@@ -741,61 +757,126 @@ private fun SummaryAmountsBlock(
     }
     val showMarketTag = displayRows.size > 1
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = stringResource(R.string.transactions_summary_buy_amount),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = stringResource(R.string.transactions_summary_sell_amount),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = stringResource(R.string.transactions_summary_dividend_income),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        displayRows.forEach { marketSummary ->
-            val prefix = when {
-                marketSummary.market == StockMarket.US -> "US$"
-                showMarketTag -> "NT$"
-                else -> "$"
-            }
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "$prefix${formatMarketAmount(marketSummary.buyAmount, marketSummary.market)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "$prefix${formatMarketAmount(marketSummary.sellAmount, marketSummary.market)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "$prefix${formatMarketAmount(marketSummary.dividendIncome, marketSummary.market)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val useStackedRows = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.25f
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (useStackedRows) {
+                displayRows.forEach { marketSummary ->
+                    val prefix = when {
+                        marketSummary.market == StockMarket.US -> "US$"
+                        showMarketTag -> "NT$"
+                        else -> "$"
+                    }
+                    SummaryKeyValueRow(
+                        label = stringResource(R.string.transactions_summary_buy_amount),
+                        value = "$prefix${formatMarketAmount(marketSummary.buyAmount, marketSummary.market)}"
+                    )
+                    SummaryKeyValueRow(
+                        label = stringResource(R.string.transactions_summary_sell_amount),
+                        value = "$prefix${formatMarketAmount(marketSummary.sellAmount, marketSummary.market)}"
+                    )
+                    SummaryKeyValueRow(
+                        label = stringResource(R.string.transactions_summary_dividend_income),
+                        value = "$prefix${formatMarketAmount(marketSummary.dividendIncome, marketSummary.market)}"
+                    )
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.transactions_summary_buy_amount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = stringResource(R.string.transactions_summary_sell_amount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = stringResource(R.string.transactions_summary_dividend_income),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                displayRows.forEach { marketSummary ->
+                    val prefix = when {
+                        marketSummary.market == StockMarket.US -> "US$"
+                        showMarketTag -> "NT$"
+                        else -> "$"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AutoResizeSummaryAmountText(
+                            text = "$prefix${formatMarketAmount(marketSummary.buyAmount, marketSummary.market)}",
+                            modifier = Modifier.weight(1f)
+                        )
+                        AutoResizeSummaryAmountText(
+                            text = "$prefix${formatMarketAmount(marketSummary.sellAmount, marketSummary.market)}",
+                            modifier = Modifier.weight(1f)
+                        )
+                        AutoResizeSummaryAmountText(
+                            text = "$prefix${formatMarketAmount(marketSummary.dividendIncome, marketSummary.market)}",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun SummaryKeyValueRow(
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End
+        )
+    }
+}
+
+@Composable
+private fun AutoResizeSummaryAmountText(
+    text: String,
+    modifier: Modifier = Modifier,
+    maxTextSize: Float = 14f,
+    minTextSize: Float = 9.5f
+) {
+    var textSize by remember(text) { mutableStateOf(maxTextSize) }
+
+    Text(
+        text = text,
+        fontSize = textSize.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = if (textSize <= minTextSize) 2 else 1,
+        softWrap = textSize <= minTextSize,
+        overflow = TextOverflow.Clip,
+        modifier = modifier,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && textSize > minTextSize) {
+                textSize = (textSize - 0.5f).coerceAtLeast(minTextSize)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1029,8 +1110,6 @@ private fun TransactionRow(
         else -> StockifyAppTheme.stockColors.gain
     }
 
-    val rowDateFormatter = remember { DateTimeFormatter.ofPattern("MM/dd") }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1047,10 +1126,12 @@ private fun TransactionRow(
             )
             val subtitle = buildList {
                 if (showDate) {
-                    val dateText = Instant.ofEpochMilli(transaction.transaction.date)
-                        .atZone(ZoneId.systemDefault())
-                        .toLocalDate()
-                        .format(rowDateFormatter)
+                    val dateText = transaction.shortDateText.ifEmpty {
+                        Instant.ofEpochMilli(transaction.transaction.date)
+                            .atZone(ZoneId.systemDefault())
+                            .toLocalDate()
+                            .format(DateTimeFormatter.ofPattern("MM/dd"))
+                    }
                     add(dateText)
                 }
                 add(transaction.transaction.stockCode)

@@ -68,4 +68,26 @@ class ReturnRateCalculatorTest {
         assertEquals(ReturnRateMode.REMAINING_POSITION, ReturnRateMode.normalize(null))
         assertEquals(ReturnRateMode.XIRR, ReturnRateMode.normalize("XIRR"))
     }
+
+    @Test
+    fun xirr_returnsNullWhenAllCashFlowsAreOnSameCalendarDay() {
+        val zone = ZoneId.of("Asia/Taipei")
+        val morning = LocalDate.of(2026, 12, 17).atStartOfDay(zone).toInstant().toEpochMilli()
+        val afternoon = morning + 10 * 3_600_000L
+
+        // Net sum = 0 on same day (previously returned DEFAULT_GUESS = 0.1)
+        assertNull(
+            ReturnRateCalculator.calculateXirrRate(
+                listOf(CashFlow(morning, -1_000.0), CashFlow(afternoon, 1_000.0)),
+                zoneId = zone
+            )
+        )
+        // Non-zero gain on same day (zero day span)
+        assertNull(
+            ReturnRateCalculator.calculateXirrRate(
+                listOf(CashFlow(morning, -1_000.0), CashFlow(afternoon, 1_100.0)),
+                zoneId = zone
+            )
+        )
+    }
 }

@@ -127,6 +127,53 @@ class TransactionListRepositoryTest {
         }
     }
 
+    @Test
+    fun observeTransactionsForAccountsPropagatesErrorAndRecoversOnAccountChange() = runBlocking {
+        val t2 = StockTransaction(id = 2, stockCode = "2317", accountId = 2, date = 2L, recordTime = 2L, type = "買進")
+        val accountIdsFlow = MutableStateFlow<Set<Int>?>(setOf(1))
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getHeldStocks" -> flowOf(emptyList<com.rsps1008.stockify.data.Stock>())
+                "getAllTransactions" -> flowOf(listOf(t2))
+                "getTransactionsForAccount" -> {
+                    val id = args!![0] as Int
+                    if (id == 1) {
+                        kotlinx.coroutines.flow.flow<List<StockTransaction>> {
+                            throw IllegalStateException("DB read error")
+                        }
+                    } else {
+                        flowOf(listOf(t2))
+                    }
+                }
+                "getTransactionsForAccounts" -> flowOf(listOf(t2))
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val repository = TransactionListRepository(stockDao, flowOf(0), scope)
+            val flow = repository.observeTransactionsForAccounts(accountIdsFlow)
+
+            val errored = withTimeout(1_000L) {
+                flow.first { it.isLoaded && it.accountIds == setOf(1) }
+            }
+            assertTrue(errored.hasError)
+            assertTrue(errored.transactions.isEmpty())
+
+            accountIdsFlow.value = setOf(2)
+            val recovered = withTimeout(1_000L) {
+                flow.first { it.isLoaded && it.accountIds == setOf(2) && !it.hasError }
+            }
+            assertEquals(listOf(t2), recovered.transactions)
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun proxyStockDao(
         allTransactions: Flow<List<StockTransaction>>,

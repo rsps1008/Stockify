@@ -1,14 +1,41 @@
 package com.rsps1008.stockify.ui.viewmodel
 
+import com.rsps1008.stockify.data.SettingsDataStore
 import com.rsps1008.stockify.data.Stock
-import com.rsps1008.stockify.data.stockCacheKey
+import com.rsps1008.stockify.data.StockDao
 import com.rsps1008.stockify.data.StockMarket
+import com.rsps1008.stockify.data.StockRepository
 import com.rsps1008.stockify.data.StockTransaction
+import com.rsps1008.stockify.data.TransactionListRepository
 import com.rsps1008.stockify.data.TransactionListSnapshot
+import com.rsps1008.stockify.data.dividend.DividendResult
+import com.rsps1008.stockify.data.dividend.YahooDividendRepository
+import com.rsps1008.stockify.data.dividend.YahooDividendSummary
+import com.rsps1008.stockify.data.stockCacheKey
+import com.rsps1008.stockify.ui.screens.HoldingInfo
+import com.rsps1008.stockify.ui.screens.HoldingsUiState
 import com.rsps1008.stockify.ui.screens.TransactionUiState
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import java.io.File
+import java.lang.reflect.Proxy
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
 
 class DividendInfoViewModelTest {
 
@@ -160,5 +187,109 @@ class DividendInfoViewModelTest {
         val included = buildLocalDividendSummary(rows, valuationDateMillis = 200L, includeFutureTransactions = true)
         assertEquals(4.0, included.lastCashDividend!!, 0.0)
         assertEquals(1.0, included.lastStockDividend!!, 0.0)
+    }
+
+    @Test
+    fun dateRolloverUpdatesTaiwanStocksAndRefreshesStaleCacheWithoutSameDayDuplicates() = runBlocking {
+        val taipei = ZoneId.of("Asia/Taipei")
+        val day1Millis = LocalDate.of(2026, 12, 16).atStartOfDay(taipei).toInstant().toEpochMilli() + 3_600_000L
+        val day2Millis = LocalDate.of(2026, 12, 17).atStartOfDay(taipei).toInstant().toEpochMilli() + 3_600_000L
+        val day2StartMillis = LocalDate.of(2026, 12, 17).atStartOfDay(taipei).toInstant().toEpochMilli()
+
+        var currentDateString = "2026/12/16"
+        val clockFlow = MutableStateFlow(day1Millis)
+        val yahooCalls = AtomicInteger(0)
+
+        val tx1 = StockTransaction(
+            id = 1, stockCode = "2330", market = StockMarket.TW, accountId = 1,
+            date = day1Millis - 3_600_000L, recordTime = 1L, type = "買進"
+        )
+        val tx2 = StockTransaction(
+            id = 2, stockCode = "2317", market = StockMarket.TW, accountId = 1,
+            date = day2StartMillis, recordTime = 2L, type = "買進"
+        )
+        val stocks = listOf(
+            Stock(name = "台積電", code = "2330", market = StockMarket.TW),
+            Stock(name = "鴻海", code = "2317", market = StockMarket.TW)
+        )
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHeldStocks" -> flowOf(stocks)
+                "getAllTransactions" -> flowOf(listOf(tx1, tx2))
+                "getTransactionsForAccount" -> flowOf(listOf(tx1, tx2))
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val stockRepo = object : StockRepository {
+            override fun getHoldings(): Flow<HoldingsUiState> = flowOf(HoldingsUiState())
+            override fun getHoldingInfo(stockCode: String, accountId: Int, market: String): Flow<HoldingInfo?> = flowOf(null)
+            override fun getTransactionsForStock(stockCode: String, accountId: Int, market: String): Flow<List<TransactionUiState>> =
+                flowOf(emptyList())
+        }
+
+        val httpClient = HttpClient(CIO)
+        val fakeDividendRepo = object : YahooDividendRepository(httpClient) {
+            override suspend fun fetchLatestDividends(stockCode: String): YahooDividendSummary {
+                yahooCalls.incrementAndGet()
+                return YahooDividendSummary(
+                    cashDividend = DividendResult(3.5, "2026/12/10"),
+                    stockDividend = null
+                )
+            }
+        }
+
+        val tempDir = File.createTempFile("dividend-vm-test", "").apply {
+            delete()
+            mkdirs()
+        }
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
+                File(tempDir, "settings.preferences_pb")
+            }
+            val settings = SettingsDataStore(dataStore)
+            settings.setActiveAccountId(1)
+            val txRepo = TransactionListRepository(stockDao, settings.activeAccountIdFlow, scope)
+            txRepo.snapshot.first { it.isLoaded && it.accountId == 1 }
+
+            val vm = DividendInfoViewModel(
+                stockRepository = stockRepo,
+                transactionListRepository = txRepo,
+                dividendRepository = fakeDividendRepo,
+                settingsDataStore = settings,
+                currentDateProvider = { currentDateString },
+                valuationClock = clockFlow,
+                zoneIdProvider = { taipei },
+                scopeOverride = scope
+            )
+
+            withTimeout(2_000L) {
+                vm.dividendList.first { list -> list.size == 1 && !list[0].isLoading }
+            }
+            assertEquals(1, yahooCalls.get())
+            assertEquals(listOf("2330"), vm.dividendList.value.map { it.stockCode })
+
+            // Same-day clock tick must NOT trigger another Yahoo API call
+            clockFlow.value = day1Millis + 60_000L
+            kotlinx.coroutines.delay(50)
+            assertEquals(1, yahooCalls.get())
+
+            // Rollover to 2026/12/17 -> 2317 becomes active & 2330 cache from 2026/12/16 is stale
+            currentDateString = "2026/12/17"
+            clockFlow.value = day2Millis
+            withTimeout(2_000L) {
+                vm.dividendList.first { list -> list.size == 2 && list.all { !it.isLoading } }
+            }
+            assertEquals(setOf("2330", "2317"), vm.dividendList.value.map { it.stockCode }.toSet())
+            assertEquals(3, yahooCalls.get())
+        } finally {
+            scope.cancel()
+            httpClient.close()
+            tempDir.deleteRecursively()
+        }
     }
 }

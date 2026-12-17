@@ -63,7 +63,7 @@ internal fun parseYahooDividendPage(html: String): YahooDividendSummary {
     )
 }
 
-class YahooDividendRepository(
+open class YahooDividendRepository(
     private val client: HttpClient
 ) {
 
@@ -86,7 +86,7 @@ class YahooDividendRepository(
     /**
      * 一次取得同一個 Yahoo 頁面的現金股利與股票股利。
      */
-    suspend fun fetchLatestDividends(stockCode: String): YahooDividendSummary {
+    open suspend fun fetchLatestDividends(stockCode: String): YahooDividendSummary {
         return fetchLatestDividendsFromYahoo(stockCode)
     }
 

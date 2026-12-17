@@ -3,13 +3,16 @@ package com.rsps1008.stockify
 import com.rsps1008.stockify.data.HoldingCalculationSupport
 import com.rsps1008.stockify.data.MarginCalculationSupport
 import com.rsps1008.stockify.data.ProfitLossBreakdownSupport
+import com.rsps1008.stockify.data.ReturnRateCalculator
 import com.rsps1008.stockify.data.ShortSellingCalculationSupport
 import com.rsps1008.stockify.data.StockTransaction
 import com.rsps1008.stockify.data.TransactionDateSupport
 import com.rsps1008.stockify.data.TransactionValuationContext
+import com.rsps1008.stockify.data.buildStockCashFlowsForXirr
 import java.time.LocalDate
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FutureTransactionsCalculationTest {
@@ -276,5 +279,68 @@ class FutureTransactionsCalculationTest {
         // minus 40% of 10-day accrued borrow fee up to `now` (2.1917808...)
         val expectedFeeAllocation = 100_000.0 * 0.2 / 100.0 * 10.0 / 365.0 * 0.4
         assertEquals(3_600.0 - expectedFeeAllocation, breakdownWithFuture.realizedProfitLoss, 1e-6)
+    }
+
+    @Test
+    fun pureFutureTransactionSameDayAndZeroSpanXirrReturnsNullInsteadOfGuess() {
+        val now = dayMillis(2026, 12, 17)
+        val futureDate = dayMillis(2026, 12, 25)
+        val pureFutureBuy = StockTransaction(
+            id = 1,
+            stockCode = "2330",
+            accountId = 1,
+            date = futureDate,
+            recordTime = 1L,
+            type = "買進",
+            buyPrice = 100.0,
+            buyShares = 1000.0,
+            expense = 100_000.0
+        )
+
+        // When includeFutureTransactions is false, no cash flows exist -> null
+        val flowsDisabled = buildStockCashFlowsForXirr(
+            transactions = listOf(pureFutureBuy),
+            currentPrice = 100.0,
+            shares = 0.0,
+            currentDateMillis = now,
+            includeFutureTransactions = false
+        )
+        assertNull(ReturnRateCalculator.calculateXirrRate(flowsDisabled, zoneId = taipei))
+
+        // When includeFutureTransactions is true, terminal date is max(now, futureDate) = futureDate.
+        // Both buy and terminal value are on futureDate (zero day span, net = 0) -> must return null, NOT 0.1!
+        val flowsZeroSpan = buildStockCashFlowsForXirr(
+            transactions = listOf(pureFutureBuy),
+            currentPrice = 100.0,
+            shares = 1000.0,
+            currentDateMillis = now,
+            includeFutureTransactions = true
+        )
+        assertEquals(2, flowsZeroSpan.size)
+        assertEquals(futureDate, flowsZeroSpan[0].dateMillis)
+        assertEquals(futureDate, flowsZeroSpan[1].dateMillis)
+        assertNull(ReturnRateCalculator.calculateXirrRate(flowsZeroSpan, zoneId = taipei))
+
+        // Multi-day future span (buy on 2026-12-20, sell on 2027-12-20) -> solvable XIRR
+        val futureBuy2 = pureFutureBuy.copy(date = dayMillis(2026, 12, 20), recordTime = 1L)
+        val futureSell2 = StockTransaction(
+            id = 2,
+            stockCode = "2330",
+            accountId = 1,
+            date = dayMillis(2027, 12, 20),
+            recordTime = 2L,
+            type = "賣出",
+            sellPrice = 110.0,
+            sellShares = 1000.0,
+            income = 110_000.0
+        )
+        val flowsMultiDay = buildStockCashFlowsForXirr(
+            transactions = listOf(futureBuy2, futureSell2),
+            currentPrice = 110.0,
+            shares = 0.0,
+            currentDateMillis = now,
+            includeFutureTransactions = true
+        )
+        assertEquals(0.10, ReturnRateCalculator.calculateXirrRate(flowsMultiDay, zoneId = taipei)!!, 1e-3)
     }
 }

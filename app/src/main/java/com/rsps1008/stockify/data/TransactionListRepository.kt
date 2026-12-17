@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -22,7 +23,8 @@ data class MultiAccountTransactionSnapshot(
     val stocks: List<Stock> = emptyList(),
     val transactions: List<StockTransaction> = emptyList(),
     val accountIds: Set<Int>? = null,
-    val isLoaded: Boolean = false
+    val isLoaded: Boolean = false,
+    val hasError: Boolean = false
 )
 
 /**
@@ -38,14 +40,16 @@ class TransactionListRepository(
     transactionsAccountFilterPreferenceFlow: Flow<TransactionAccountFilterPreference> =
         flowOf(TransactionAccountFilterPreference())
 ) {
-    private val heldStocksFlow: StateFlow<List<Stock>> = stockDao.getHeldStocks()
+    private val heldStocksStatusFlow: StateFlow<Pair<List<Stock>, Boolean>> = stockDao.getHeldStocks()
+        .map { it to false }
+        .catch { emit(emptyList<Stock>() to true) }
         .stateIn(
             scope = applicationScope,
             started = SharingStarted.WhileSubscribed(
                 stopTimeoutMillis = 5_000L,
                 replayExpirationMillis = 0L
             ),
-            initialValue = emptyList()
+            initialValue = emptyList<Stock>() to false
         )
 
     private val accountScopedTransactions = activeAccountIdFlow
@@ -60,11 +64,11 @@ class TransactionListRepository(
         }
 
     val snapshot: StateFlow<TransactionListSnapshot> = combine(
-        heldStocksFlow,
+        heldStocksStatusFlow,
         accountScopedTransactions
-    ) { stocks, scopedTransactions ->
+    ) { stocksResult, scopedTransactions ->
         TransactionListSnapshot(
-            stocks = stocks,
+            stocks = stocksResult.first,
             transactions = scopedTransactions.second,
             accountId = scopedTransactions.first,
             isLoaded = true
@@ -113,18 +117,21 @@ class TransactionListRepository(
                     accountIds.size == 1 -> stockDao.getTransactionsForAccount(accountIds.first())
                     else -> stockDao.getTransactionsForAccounts(accountIds.sorted())
                 }
-                transactions.map { accountIds to it }
+                transactions
+                    .map { Triple(accountIds, it, false) }
+                    .catch { emit(Triple(accountIds, emptyList(), true)) }
             }
 
         return combine(
-            heldStocksFlow,
+            heldStocksStatusFlow,
             scopedTransactions
-        ) { stocks, scoped ->
+        ) { stocksResult, scoped ->
             MultiAccountTransactionSnapshot(
-                stocks = stocks,
+                stocks = stocksResult.first,
                 transactions = scoped.second,
                 accountIds = scoped.first,
-                isLoaded = true
+                isLoaded = true,
+                hasError = stocksResult.second || scoped.third
             )
         }
     }

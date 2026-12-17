@@ -35,6 +35,9 @@ object ReturnRateCalculator {
 
         val baseDate = flows.first().dateMillis
         val baseLocalDate = Instant.ofEpochMilli(baseDate).atZone(zoneId).toLocalDate()
+        val maxLocalDate = Instant.ofEpochMilli(flows.last().dateMillis).atZone(zoneId).toLocalDate()
+        if (!maxLocalDate.isAfter(baseLocalDate)) return null
+
         val preparedFlows = flows.map { flow ->
             PreparedCashFlow(
                 years = ChronoUnit.DAYS.between(

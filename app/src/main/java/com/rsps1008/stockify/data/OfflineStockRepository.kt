@@ -573,7 +573,7 @@ class OfflineStockRepository(
                 .coerceAtLeast(minimumFee)
         }
 
-    private fun buildCashFlowsForStock(
+    internal fun buildCashFlowsForStock(
         transactions: List<StockTransaction>,
         currentPrice: Double,
         shares: Double,
@@ -587,7 +587,38 @@ class OfflineStockRepository(
         transactionDateMapper: (Long) -> Long = { it },
         transactionsAreOrdered: Boolean = false,
         terminalDateMillis: Long? = null
-    ): List<CashFlow> {
+    ): List<CashFlow> = buildStockCashFlowsForXirr(
+        transactions = transactions,
+        currentPrice = currentPrice,
+        shares = shares,
+        currentDateMillis = currentDateMillis,
+        currencyRate = currencyRate,
+        marginDayCount = marginDayCount,
+        marginSummary = marginSummary,
+        shortSummary = shortSummary,
+        includeDividendIncome = includeDividendIncome,
+        includeFutureTransactions = includeFutureTransactions,
+        transactionDateMapper = transactionDateMapper,
+        transactionsAreOrdered = transactionsAreOrdered,
+        terminalDateMillis = terminalDateMillis
+    )
+}
+
+internal fun buildStockCashFlowsForXirr(
+    transactions: List<StockTransaction>,
+    currentPrice: Double,
+    shares: Double,
+    currentDateMillis: Long,
+    currencyRate: Double = 1.0,
+    marginDayCount: Int = 365,
+    marginSummary: MarginSummary? = null,
+    shortSummary: ShortSellingSummary? = null,
+    includeDividendIncome: Boolean = true,
+    includeFutureTransactions: Boolean = false,
+    transactionDateMapper: (Long) -> Long = { it },
+    transactionsAreOrdered: Boolean = false,
+    terminalDateMillis: Long? = null
+): List<CashFlow> {
         val transactionCutoffMillis = TransactionDateSupport.effectiveTransactionCutoffMillis(
             valuationDateMillis = currentDateMillis,
             context = TransactionValuationContext.CURRENT,
@@ -652,7 +683,6 @@ class OfflineStockRepository(
 
         return cashFlows
     }
-}
 
 internal fun Flow<List<StockTransaction>>.orderedTransactionsByStock(): Flow<Map<String, List<StockTransaction>>> =
     distinctUntilChanged().map { transactions ->

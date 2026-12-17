@@ -16,9 +16,12 @@ import com.rsps1008.stockify.data.TransactionListSnapshot
 import com.rsps1008.stockify.data.TransactionSortOrder
 import com.rsps1008.stockify.data.isAccountMerge
 import com.rsps1008.stockify.data.toStockKey
+import com.rsps1008.stockify.data.valuationClockFlow
 import com.rsps1008.stockify.ui.screens.TransactionUiState
 import com.rsps1008.stockify.ui.screens.transactionCashFlowAmount
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -30,7 +33,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -180,12 +186,18 @@ internal fun TransactionAccountFilterPreference.toAccountFilter(): AccountFilter
     TransactionAccountFilterMode.SELECTED -> AccountFilter.Selected(selectedAccountIds)
 }
 
+private data class EffectiveAccountScope(
+    val accountFilter: AccountFilter,
+    val savedCustomAccountIds: Set<Int>,
+    val effectiveAccountIds: Set<Int>?
+)
+
 private data class PreparedAccountScopeState(
     val isLoading: Boolean,
     val hasError: Boolean = false,
     val accountFilter: AccountFilter,
-    val holdingsActiveAccountId: Int,
     val savedCustomAccountIds: Set<Int>,
+    val effectiveAccountIds: Set<Int>?,
     val accounts: List<Account>,
     val isMultiAccount: Boolean,
     val sortOrder: TransactionSortOrder,
@@ -193,10 +205,9 @@ private data class PreparedAccountScopeState(
 )
 
 private data class FilterPresentationParams(
-    val dateRangeFilter: DateRangeFilter,
+    val resolvedDateFilter: ResolvedDateRangeFilter,
     val query: String,
-    val groupMode: TransactionGroupMode,
-    val expandedGroupIds: Set<String>
+    val groupMode: TransactionGroupMode
 )
 
 internal fun transactionsScreenUiStates(
@@ -208,24 +219,52 @@ internal fun transactionsScreenUiStates(
     searchQueries: Flow<String>,
     groupModes: Flow<TransactionGroupMode>,
     sortOrders: Flow<TransactionSortOrder>,
-    expandedGroupIds: Flow<Set<String>>
+    expandedGroupIds: Flow<Set<String>>,
+    valuationClock: Flow<Long> = valuationClockFlow(),
+    zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    onValidGroupIdsChanged: ((Set<String>) -> Unit)? = null
 ): Flow<TransactionsUiState> {
+    // Only FollowHoldings reacts to holdingsActiveAccountIds; All and Selected stay isolated.
+    val effectiveAccountScopeFlow = combine(
+        accountFilterPrefs,
+        holdingsActiveAccountIds
+    ) { pref, holdingsAccountId ->
+        val accountFilter = pref.toAccountFilter()
+        EffectiveAccountScope(
+            accountFilter = accountFilter,
+            savedCustomAccountIds = pref.selectedAccountIds,
+            effectiveAccountIds = resolveEffectiveAccountIds(accountFilter, holdingsAccountId)
+        )
+    }.distinctUntilChanged()
+
     val upstream = combine(
         snapshots,
-        accountFilterPrefs,
-        holdingsActiveAccountIds,
+        effectiveAccountScopeFlow,
         accountsFlow,
         sortOrders
-    ) { snapshot, pref, holdingsAccountId, accounts, sortOrder ->
-        val accountFilter = pref.toAccountFilter()
-        val effectiveIds = resolveEffectiveAccountIds(accountFilter, holdingsAccountId)
-        val isMulti = isMultiAccountScope(accountFilter, holdingsAccountId, accounts.size)
-        if (!snapshot.isLoaded || snapshot.accountIds != effectiveIds) {
+    ) { snapshot, scope, accounts, sortOrder ->
+        val isMulti = when (val ids = scope.effectiveAccountIds) {
+            null -> accounts.size > 1
+            else -> ids.size > 1
+        }
+        if (snapshot.hasError) {
+            PreparedAccountScopeState(
+                isLoading = false,
+                hasError = true,
+                accountFilter = scope.accountFilter,
+                savedCustomAccountIds = scope.savedCustomAccountIds,
+                effectiveAccountIds = scope.effectiveAccountIds,
+                accounts = accounts,
+                isMultiAccount = isMulti,
+                sortOrder = sortOrder,
+                preparedRows = emptyList()
+            )
+        } else if (!snapshot.isLoaded || snapshot.accountIds != scope.effectiveAccountIds) {
             PreparedAccountScopeState(
                 isLoading = true,
-                accountFilter = accountFilter,
-                holdingsActiveAccountId = holdingsAccountId,
-                savedCustomAccountIds = pref.selectedAccountIds,
+                accountFilter = scope.accountFilter,
+                savedCustomAccountIds = scope.savedCustomAccountIds,
+                effectiveAccountIds = scope.effectiveAccountIds,
                 accounts = accounts,
                 isMultiAccount = isMulti,
                 sortOrder = sortOrder,
@@ -239,9 +278,9 @@ internal fun transactionsScreenUiStates(
             )
             PreparedAccountScopeState(
                 isLoading = false,
-                accountFilter = accountFilter,
-                holdingsActiveAccountId = holdingsAccountId,
-                savedCustomAccountIds = pref.selectedAccountIds,
+                accountFilter = scope.accountFilter,
+                savedCustomAccountIds = scope.savedCustomAccountIds,
+                effectiveAccountIds = scope.effectiveAccountIds,
                 accounts = accounts,
                 isMultiAccount = isMulti,
                 sortOrder = sortOrder,
@@ -254,8 +293,8 @@ internal fun transactionsScreenUiStates(
                 isLoading = false,
                 hasError = true,
                 accountFilter = AccountFilter.FollowHoldings,
-                holdingsActiveAccountId = 0,
                 savedCustomAccountIds = emptySet(),
+                effectiveAccountIds = null,
                 accounts = emptyList(),
                 isMultiAccount = false,
                 sortOrder = TransactionSortOrder.DATE_DESC,
@@ -264,45 +303,56 @@ internal fun transactionsScreenUiStates(
         )
     }
 
+    val clockDatesFlow = valuationClock
+        .map { millis ->
+            val zone = zoneIdProvider()
+            Instant.ofEpochMilli(millis).atZone(zone).toLocalDate() to zone
+        }
+        .distinctUntilChanged()
+
+    val resolvedDateFilters = combine(dateRangeFilters, clockDatesFlow) { filter, (today, zoneId) ->
+        ResolvedDateRangeFilter.normalize(filter, today, zoneId)
+    }.distinctUntilChanged()
+
     val filterParams = combine(
-        dateRangeFilters,
+        resolvedDateFilters,
         searchQueries,
-        groupModes,
-        expandedGroupIds
-    ) { dateRangeFilter, query, groupMode, expandedIds ->
+        groupModes
+    ) { resolvedDateFilter, query, groupMode ->
         FilterPresentationParams(
-            dateRangeFilter = dateRangeFilter,
+            resolvedDateFilter = resolvedDateFilter,
             query = query,
-            groupMode = groupMode,
-            expandedGroupIds = expandedIds
+            groupMode = groupMode
         )
     }
 
-    return combine(upstream, filterParams) { prepared, params ->
+    // Data computation is completely decoupled from expandedGroupIds and holdingsActiveAccountId metadata.
+    val computedDataFlow = combine(upstream, filterParams) { prepared, params ->
         if (prepared.isLoading || prepared.hasError) {
             TransactionsUiState(
-                accountId = prepared.holdingsActiveAccountId,
                 query = params.query,
                 isLoading = prepared.isLoading,
                 hasError = prepared.hasError,
                 accountFilter = prepared.accountFilter,
-                holdingsActiveAccountId = prepared.holdingsActiveAccountId,
                 savedCustomAccountIds = prepared.savedCustomAccountIds,
                 accounts = prepared.accounts,
                 isMultiAccount = prepared.isMultiAccount,
-                dateRangeFilter = params.dateRangeFilter,
+                dateRangeFilter = params.resolvedDateFilter.filter,
                 groupMode = params.groupMode,
-                sortOrder = prepared.sortOrder,
-                expandedGroupIds = emptySet()
+                sortOrder = prepared.sortOrder
             )
         } else {
-            val dateBounds = resolveDateRangeBounds(params.dateRangeFilter)
+            val dateBounds = resolveDateRangeBounds(
+                filter = params.resolvedDateFilter.filter,
+                today = params.resolvedDateFilter.today,
+                zoneId = params.resolvedDateFilter.zoneId
+            )
             val filteredRows = filterPreparedTransactionRows(
                 rows = prepared.preparedRows,
                 dateRange = dateBounds,
                 query = params.query
             )
-            val summary = calculateTransactionSummary(filteredRows.map { it.uiState })
+            val summary = calculatePreparedTransactionSummary(filteredRows)
             val dateSections = if (params.groupMode == TransactionGroupMode.NONE) {
                 buildDateSectionsFromRows(filteredRows)
             } else {
@@ -313,11 +363,8 @@ internal fun transactionsScreenUiStates(
             } else {
                 emptyList()
             }
-            val validGroupIds = groupSections.mapTo(mutableSetOf()) { it.groupId }
-            val activeExpandedIds = params.expandedGroupIds.intersect(validGroupIds)
 
             TransactionsUiState(
-                accountId = prepared.holdingsActiveAccountId,
                 query = params.query,
                 isLoading = false,
                 hasError = false,
@@ -325,25 +372,54 @@ internal fun transactionsScreenUiStates(
                 totalCount = prepared.preparedRows.size,
                 resultCount = filteredRows.size,
                 accountFilter = prepared.accountFilter,
-                holdingsActiveAccountId = prepared.holdingsActiveAccountId,
                 savedCustomAccountIds = prepared.savedCustomAccountIds,
                 accounts = prepared.accounts,
                 isMultiAccount = prepared.isMultiAccount,
-                dateRangeFilter = params.dateRangeFilter,
+                dateRangeFilter = params.resolvedDateFilter.filter,
                 groupMode = params.groupMode,
                 sortOrder = prepared.sortOrder,
                 summary = summary,
-                groupSections = groupSections,
-                expandedGroupIds = activeExpandedIds
+                groupSections = groupSections
             )
         }
-    }.flowOn(Dispatchers.Default)
+    }
+        .flowOn(Dispatchers.Default)
+        .onEach { computed ->
+            if (!computed.isLoading && !computed.hasError && onValidGroupIdsChanged != null) {
+                val validGroupIds = if (computed.groupMode == TransactionGroupMode.NONE) {
+                    emptySet()
+                } else {
+                    computed.groupSections.mapTo(mutableSetOf()) { it.groupId }
+                }
+                onValidGroupIdsChanged(validGroupIds)
+            }
+        }
+
+    return combine(
+        computedDataFlow,
+        expandedGroupIds,
+        holdingsActiveAccountIds
+    ) { computed, expandedIds, holdingsAccountId ->
+        val activeExpanded = if (computed.isLoading || computed.hasError || computed.groupMode == TransactionGroupMode.NONE) {
+            emptySet()
+        } else {
+            val validIds = computed.groupSections.mapTo(mutableSetOf()) { it.groupId }
+            expandedIds.intersect(validIds)
+        }
+        computed.copy(
+            accountId = holdingsAccountId,
+            holdingsActiveAccountId = holdingsAccountId,
+            expandedGroupIds = activeExpanded
+        )
+    }
 }
 
 class TransactionsViewModel(
     stockDao: StockDao,
     transactionListRepository: TransactionListRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    valuationClock: Flow<Long> = valuationClockFlow(),
+    zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() }
 ) : ViewModel() {
 
     private val accountsFlow = stockDao.getAllAccountsFlow()
@@ -440,7 +516,14 @@ class TransactionsViewModel(
         searchQueries = searchQuery,
         groupModes = settingsDataStore.transactionsGroupModeFlow,
         sortOrders = settingsDataStore.transactionsSortOrderFlow,
-        expandedGroupIds = _expandedGroupIds
+        expandedGroupIds = _expandedGroupIds,
+        valuationClock = valuationClock,
+        zoneIdProvider = zoneIdProvider,
+        onValidGroupIdsChanged = { validIds ->
+            _expandedGroupIds.update { current ->
+                if (current.isEmpty()) current else current.intersect(validIds)
+            }
+        }
     ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),

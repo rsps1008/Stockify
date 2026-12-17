@@ -8,5 +8,6 @@ data class TransactionUiState(
     @Embedded val transaction: StockTransaction,
     val stockName: String,
     val market: String = StockMarket.TW,
-    val accountName: String = ""
+    val accountName: String = "",
+    val shortDateText: String = ""
 )

@@ -153,6 +153,134 @@ class TransactionsFilteringSupportTest {
     }
 
     @Test
+    fun expandedGroupChangesAndNonFollowHoldingsChangesDoNotRecomputeData() = runBlocking {
+        val t1 = StockTransaction(
+            id = 1, stockCode = "2330", market = "TW", accountId = 1,
+            date = dayMillis(2026, 12, 16), recordTime = 1L, type = "買進", expense = 10_000.0
+        )
+        val snapshots = MutableStateFlow(
+            MultiAccountTransactionSnapshot(
+                stocks = listOf(Stock(name = "台積電", code = "2330", market = "TW")),
+                transactions = listOf(t1),
+                accountIds = null,
+                isLoaded = true
+            )
+        )
+        val prefs = MutableStateFlow(
+            TransactionAccountFilterPreference(TransactionAccountFilterMode.ALL, emptySet())
+        )
+        val holdingsAccount = MutableStateFlow(1)
+        val accounts = MutableStateFlow(listOf(Account(id = 1, name = "國泰"), Account(id = 2, name = "富邦")))
+        val dateFilters = MutableStateFlow(DateRangeFilter())
+        val queries = MutableStateFlow("")
+        val groupModes = MutableStateFlow(TransactionGroupMode.MONTH)
+        val sortOrders = MutableStateFlow(TransactionSortOrder.DATE_DESC)
+        val expandedIds = MutableStateFlow(emptySet<String>())
+        val clock = MutableStateFlow(dayMillis(2026, 12, 16))
+        var validGroupNotifications = 0
+
+        val states = Channel<TransactionsUiState>(Channel.UNLIMITED)
+        val job = launch {
+            transactionsScreenUiStates(
+                snapshots = snapshots,
+                accountFilterPrefs = prefs,
+                holdingsActiveAccountIds = holdingsAccount,
+                accountsFlow = accounts,
+                dateRangeFilters = dateFilters,
+                searchQueries = queries,
+                groupModes = groupModes,
+                sortOrders = sortOrders,
+                expandedGroupIds = expandedIds,
+                valuationClock = clock,
+                zoneIdProvider = { taipeiZone },
+                onValidGroupIdsChanged = { validGroupNotifications++ }
+            ).collect { states.send(it) }
+        }
+        suspend fun next(predicate: (TransactionsUiState) -> Boolean): TransactionsUiState = withTimeout(5_000) {
+            var state = states.receive()
+            while (!predicate(state)) state = states.receive()
+            state
+        }
+
+        try {
+            val ready = next { !it.isLoading && it.groupSections.size == 1 }
+            val notificationsBefore = validGroupNotifications
+
+            // 1. Expand group -> must NOT re-trigger computedDataFlow
+            expandedIds.value = setOf("M:2026-12")
+            val expanded = next { it.expandedGroupIds == setOf("M:2026-12") }
+            assertEquals(notificationsBefore, validGroupNotifications)
+            assertEquals(ready.groupSections, expanded.groupSections)
+
+            // 2. Holdings account changes while in ALL mode -> must NOT re-trigger computedDataFlow
+            holdingsAccount.value = 2
+            val afterHoldingsChange = next { it.holdingsActiveAccountId == 2 }
+            assertEquals(notificationsBefore, validGroupNotifications)
+            assertEquals(setOf("M:2026-12"), afterHoldingsChange.expandedGroupIds)
+
+            // 3. Shortcut date filter updates dynamically across midnight
+            dateFilters.value = DateRangeFilter(TransactionDateFilterMode.THIS_MONTH)
+            next { it.dateRangeFilter.mode == TransactionDateFilterMode.THIS_MONTH && it.resultCount == 1 }
+            clock.value = dayMillis(2027, 1, 1)
+            val nextYear = next { it.dateRangeFilter.mode == TransactionDateFilterMode.THIS_MONTH && it.resultCount == 0 }
+            assertEquals(0, nextYear.summary.transactionCount)
+        } finally {
+            job.cancel()
+            states.cancel()
+        }
+    }
+
+    @Test
+    fun performanceBenchmarkFor1k10kAnd50kTransactions() {
+        val accounts = listOf(Account(id = 1, name = "國泰"), Account(id = 2, name = "富邦"))
+        val stocks = listOf(
+            Stock(name = "台積電", code = "2330", market = "TW"),
+            Stock(name = "Apple", code = "AAPL", market = "US")
+        )
+        val baseMillis = dayMillis(2026, 1, 1)
+
+        listOf(1_000, 10_000, 50_000).forEach { count ->
+            val txs = (count downTo 1).map { id ->
+                val dayOffset = (id % 365).toLong()
+                StockTransaction(
+                    id = id,
+                    stockCode = if (id % 2 == 0) "2330" else "AAPL",
+                    market = if (id % 2 == 0) "TW" else "US",
+                    accountId = if (id % 2 == 0) 1 else 2,
+                    date = baseMillis + dayOffset * 86_400_000L,
+                    recordTime = id.toLong(),
+                    type = when (id % 3) {
+                        0 -> "買進"
+                        1 -> "賣出"
+                        else -> "配息"
+                    },
+                    expense = 10_000.0,
+                    income = 12_000.0,
+                    dividendIncome = 500.0
+                )
+            }
+            val snapshot = MultiAccountTransactionSnapshot(
+                stocks = stocks,
+                transactions = txs,
+                accountIds = null,
+                isLoaded = true
+            )
+
+            val startNs = System.nanoTime()
+            val sorted = sortTransactions(snapshot.transactions, TransactionSortOrder.DATE_DESC)
+            val rows = prepareTransactionRows(snapshot.copy(transactions = sorted), accounts, Locale.TAIWAN, TimeZone.getTimeZone("Asia/Taipei"))
+            val filtered = filterPreparedTransactionRows(rows, null, "2330")
+            val summary = calculatePreparedTransactionSummary(filtered)
+            val groups = buildGroupSectionsFromRows(filtered, TransactionGroupMode.MONTH, taipeiZone)
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+
+            println("PERF[$count]: ${elapsedMs}ms (filtered=${filtered.size}, groups=${groups.size}, txCount=${summary.transactionCount})")
+            assertEquals(count / 2, summary.transactionCount)
+            assertTrue("Expected $count transactions pipeline under 5000ms, took ${elapsedMs}ms", elapsedMs < 5_000.0)
+        }
+    }
+
+    @Test
     fun transactionsScreenUiStatesHandlesLoadingStaleSnapshotAndCombinedFilters() = runBlocking {
         val snapshots = MutableStateFlow(MultiAccountTransactionSnapshot())
         val prefs = MutableStateFlow(
