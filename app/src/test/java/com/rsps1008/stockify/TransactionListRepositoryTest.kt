@@ -155,7 +155,13 @@ class TransactionListRepositoryTest {
 
         val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
         try {
-            val repository = TransactionListRepository(stockDao, flowOf(0), scope)
+            val repository = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = flowOf(0),
+                applicationScope = scope,
+                maxRetries = 1,
+                retryBaseDelayMillis = 0L
+            )
             val flow = repository.observeTransactionsForAccounts(accountIdsFlow)
 
             val errored = withTimeout(1_000L) {
@@ -169,6 +175,89 @@ class TransactionListRepositoryTest {
                 flow.first { it.isLoaded && it.accountIds == setOf(2) && !it.hasError }
             }
             assertEquals(listOf(t2), recovered.transactions)
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun transientDbFailureRetriesAutomaticallyAndManualRetryRecoversSameAccount() = runBlocking {
+        val t1 = StockTransaction(id = 1, stockCode = "2330", accountId = 1, date = 1L, recordTime = 1L, type = "買進")
+        var attempts = 0
+        var shouldFail = true
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHeldStocks" -> flowOf(emptyList<com.rsps1008.stockify.data.Stock>())
+                "getAllTransactions" -> flowOf(listOf(t1))
+                "getTransactionsForAccount" -> kotlinx.coroutines.flow.flow<List<StockTransaction>> {
+                    attempts++
+                    if (shouldFail) {
+                        throw IllegalStateException("Transient DB error #$attempts")
+                    }
+                    emit(listOf(t1))
+                }
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val repository = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = flowOf(1),
+                applicationScope = scope,
+                maxRetries = 2,
+                retryBaseDelayMillis = 0L
+            )
+            val flow = repository.observeTransactionsForAccounts(flowOf(setOf(1)))
+
+            // Exhausts initial + 2 retries = 3 attempts -> emits hasError = true
+            val failed = withTimeout(1_000L) { flow.first { it.isLoaded && it.hasError } }
+            assertEquals(3, attempts)
+            assertTrue(failed.transactions.isEmpty())
+
+            // Manual retry on the SAME account recovers without changing account
+            shouldFail = false
+            repository.retry()
+            val recovered = withTimeout(1_000L) { flow.first { it.isLoaded && !it.hasError } }
+            assertEquals(listOf(t1), recovered.transactions)
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
+    @Test
+    fun heldStocksFailureSetsHasErrorOnLegacyAndMultiAccountSnapshots() = runBlocking {
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHeldStocks" -> kotlinx.coroutines.flow.flow<List<com.rsps1008.stockify.data.Stock>> {
+                    throw IllegalStateException("Held stocks query failed")
+                }
+                "getAllTransactions" -> flowOf(emptyList<StockTransaction>())
+                "getTransactionsForAccount" -> flowOf(emptyList<StockTransaction>())
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val repository = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = flowOf(0),
+                applicationScope = scope,
+                maxRetries = 1,
+                retryBaseDelayMillis = 0L
+            )
+            val legacy = withTimeout(1_000L) { repository.snapshot.first { it.isLoaded } }
+            assertTrue(legacy.hasError)
+            val multi = withTimeout(1_000L) { repository.multiAccountSnapshot.first { it.isLoaded } }
+            assertTrue(multi.hasError)
         } finally {
             scope.coroutineContext[Job]?.cancel()
         }

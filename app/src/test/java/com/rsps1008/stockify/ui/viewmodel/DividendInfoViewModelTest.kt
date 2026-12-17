@@ -15,7 +15,9 @@ import com.rsps1008.stockify.data.stockCacheKey
 import com.rsps1008.stockify.ui.screens.HoldingInfo
 import com.rsps1008.stockify.ui.screens.HoldingsUiState
 import com.rsps1008.stockify.ui.screens.TransactionUiState
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.CoroutineScope
@@ -197,6 +199,7 @@ class DividendInfoViewModelTest {
         val day2StartMillis = LocalDate.of(2026, 12, 17).atStartOfDay(taipei).toInstant().toEpochMilli()
 
         var currentDateString = "2026/12/16"
+        var currentNowMillis = day1Millis
         val clockFlow = MutableStateFlow(day1Millis)
         val yahooCalls = AtomicInteger(0)
 
@@ -242,15 +245,17 @@ class DividendInfoViewModelTest {
             }
         }
 
-        val tempDir = File.createTempFile("dividend-vm-test", "").apply {
-            delete()
-            mkdirs()
+        val prefsFlow = MutableStateFlow(emptyPreferences())
+        val dataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = prefsFlow
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                val next = transform(prefsFlow.value)
+                prefsFlow.value = next
+                return next
+            }
         }
         val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
         try {
-            val dataStore = PreferenceDataStoreFactory.create(scope = scope) {
-                File(tempDir, "settings.preferences_pb")
-            }
             val settings = SettingsDataStore(dataStore)
             settings.setActiveAccountId(1)
             val txRepo = TransactionListRepository(stockDao, settings.activeAccountIdFlow, scope)
@@ -264,6 +269,7 @@ class DividendInfoViewModelTest {
                 currentDateProvider = { currentDateString },
                 valuationClock = clockFlow,
                 zoneIdProvider = { taipei },
+                currentTimeMillisProvider = { currentNowMillis },
                 scopeOverride = scope
             )
 
@@ -280,16 +286,30 @@ class DividendInfoViewModelTest {
 
             // Rollover to 2026/12/17 -> 2317 becomes active & 2330 cache from 2026/12/16 is stale
             currentDateString = "2026/12/17"
+            currentNowMillis = day2Millis
             clockFlow.value = day2Millis
             withTimeout(2_000L) {
                 vm.dividendList.first { list -> list.size == 2 && list.all { !it.isLoading } }
             }
             assertEquals(setOf("2330", "2317"), vm.dividendList.value.map { it.stockCode }.toSet())
             assertEquals(3, yahooCalls.get())
+
+            // Manual refresh after another date rollover (before clockFlow emits) re-evaluates date & stocks
+            currentDateString = "2026/12/18"
+            currentNowMillis = day2Millis + 86_400_000L
+            vm.refresh()
+            withTimeout(2_000L) {
+                vm.dividendList.first { list -> list.size == 2 && list.all { !it.isLoading } }
+            }
+            assertEquals(5, yahooCalls.get())
+            assertEquals(
+                "errors=${vm.dividendList.value.map { it.errorMessage }}, cache=${settings.dividendInfoCacheFlow.first()}",
+                "2026/12/18",
+                settings.dividendInfoCacheFlow.first()["2330"]?.lastFetchedDate
+            )
         } finally {
             scope.cancel()
             httpClient.close()
-            tempDir.deleteRecursively()
         }
     }
 }

@@ -76,4 +76,5 @@
     <string name="transactions_action_add">新增交易</string>
     <string name="transactions_action_clear_search">清除搜尋條件</string>
     <string name="transactions_action_clear_filters">重設篩選條件</string>
+    <string name="transactions_action_retry">重試</string>
 </resources>

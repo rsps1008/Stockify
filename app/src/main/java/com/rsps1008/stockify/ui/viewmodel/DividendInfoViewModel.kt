@@ -171,6 +171,7 @@ class DividendInfoViewModel(
     private val currentDateProvider: () -> String = { getDividendFetchDateString() },
     private val valuationClock: Flow<Long> = valuationClockFlow(),
     private val zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    private val currentTimeMillisProvider: () -> Long = System::currentTimeMillis,
     private val scopeOverride: CoroutineScope? = null
 ) : ViewModel() {
 
@@ -229,14 +230,15 @@ class DividendInfoViewModel(
                 settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged(),
                 dateRolloverFlow
             ) { snapshot, activeAccountId, includeFutureTransactions, dateInfo ->
-                if (snapshot.accountId != activeAccountId) {
+                if (snapshot.accountId != activeAccountId || snapshot.hasError) {
                     DividendRefreshScope(
                         stocks = emptyList(),
                         accountId = activeAccountId,
                         includeFutureTransactions = includeFutureTransactions,
                         revisionSignature = emptyList(),
                         currentDate = dateInfo.dateString,
-                        valuationDateMillis = dateInfo.valuationDateMillis
+                        valuationDateMillis = dateInfo.valuationDateMillis,
+                        hasSnapshotError = snapshot.hasError
                     )
                 } else {
                     val stocks = buildTaiwanStockRefs(
@@ -269,6 +271,14 @@ class DividendInfoViewModel(
                     latestIncludeFutureTransactions = scope.includeFutureTransactions
                     latestValuationDateMillis = scope.valuationDateMillis
                     refreshJob?.cancel()
+
+                    if (scope.hasSnapshotError) {
+                        ++currentGeneration
+                        _dividendList.update { existing ->
+                            existing.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: "載入持股資料失敗") }
+                        }
+                        return@collect
+                    }
 
                     // Invalidate the previous account/transaction snapshot immediately;
                     // the next load will repopulate it from the current Room and cache data.
@@ -505,13 +515,6 @@ class DividendInfoViewModel(
     }
 
     fun refresh() {
-        val stocks = latestTaiwanStocks
-        val accountId = latestAccountId
-        val includeFutureTransactions = latestIncludeFutureTransactions
-        val today = currentDateProvider()
-        val valuationDateMillis = latestValuationDateMillis
-        if (stocks.isEmpty()) return
-
         refreshJob?.cancel()
         val generation = ++currentGeneration
 
@@ -520,6 +523,75 @@ class DividendInfoViewModel(
         }
 
         refreshJob = activeScope.launch {
+            val accountId = try {
+                settingsDataStore.activeAccountIdFlow.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                latestAccountId
+            }
+            val includeFutureTransactions = try {
+                settingsDataStore.includeFutureTransactionsFlow.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                latestIncludeFutureTransactions
+            }
+
+            val zone = zoneIdProvider()
+            val localDate = Instant.ofEpochMilli(currentTimeMillisProvider()).atZone(zone).toLocalDate()
+            val valuationDateMillis = localDate.plusDays(1)
+                .atStartOfDay(zone)
+                .toInstant()
+                .toEpochMilli() - 1L
+            val today = currentDateProvider()
+
+            val snapshot = transactionListRepository.snapshot.value
+            if (snapshot.hasError) {
+                if (generation == currentGeneration) {
+                    _dividendList.update { items ->
+                        items.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: "載入持股資料失敗") }
+                    }
+                }
+                return@launch
+            }
+
+            val stocks = if (snapshot.isLoaded && snapshot.accountId == accountId) {
+                buildTaiwanStockRefs(
+                    snapshot = snapshot,
+                    accountId = accountId,
+                    valuationDateMillis = valuationDateMillis,
+                    includeFutureTransactions = includeFutureTransactions
+                )
+            } else {
+                latestTaiwanStocks
+            }
+
+            latestTaiwanStocks = stocks
+            latestAccountId = accountId
+            latestIncludeFutureTransactions = includeFutureTransactions
+            latestValuationDateMillis = valuationDateMillis
+
+            if (stocks.isEmpty()) {
+                if (generation == currentGeneration) {
+                    _dividendList.value = emptyList()
+                }
+                return@launch
+            }
+
+            val existingByCode = _dividendList.value.associateBy { it.stockCode }
+            _dividendList.value = stocks.map { stock ->
+                existingByCode[stock.stockCode]?.copy(
+                    stockName = stock.stockName,
+                    isLoading = true,
+                    errorMessage = null
+                ) ?: DividendItemUiState(
+                    stockCode = stock.stockCode,
+                    stockName = stock.stockName,
+                    isLoading = true
+                )
+            }
+
             // Manual refresh bypasses loadAndRefreshScope(), so explicitly read the
             // persisted cache first to advance the request sequence after restart
             // or a system-clock rollback.
@@ -580,6 +652,7 @@ class DividendInfoViewModel(
         val includeFutureTransactions: Boolean,
         val revisionSignature: List<TransactionRevisionKey>,
         val currentDate: String,
-        val valuationDateMillis: Long
+        val valuationDateMillis: Long,
+        val hasSnapshotError: Boolean = false
     )
 }

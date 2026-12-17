@@ -123,7 +123,8 @@ fun TransactionsScreen(navController: NavController) {
         onSelectSortOrder = viewModel::selectSortOrder,
         onToggleGroupExpanded = viewModel::toggleGroupExpanded,
         onExpandAllGroups = viewModel::expandAllGroups,
-        onCollapseAllGroups = viewModel::collapseAllGroups
+        onCollapseAllGroups = viewModel::collapseAllGroups,
+        onRetry = viewModel::retry
     )
 }
 
@@ -140,7 +141,8 @@ internal fun TransactionsContent(
     onSelectSortOrder: (TransactionSortOrder) -> Unit = {},
     onToggleGroupExpanded: (String) -> Unit = {},
     onExpandAllGroups: () -> Unit = {},
-    onCollapseAllGroups: () -> Unit = {}
+    onCollapseAllGroups: () -> Unit = {},
+    onRetry: () -> Unit = {}
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         TransactionsBody(
@@ -156,6 +158,7 @@ internal fun TransactionsContent(
             onToggleGroupExpanded = onToggleGroupExpanded,
             onExpandAllGroups = onExpandAllGroups,
             onCollapseAllGroups = onCollapseAllGroups,
+            onRetry = onRetry,
             compactLayout = maxHeight < 400.dp
         )
     }
@@ -175,6 +178,7 @@ private fun TransactionsBody(
     onToggleGroupExpanded: (String) -> Unit,
     onExpandAllGroups: () -> Unit,
     onCollapseAllGroups: () -> Unit,
+    onRetry: () -> Unit,
     compactLayout: Boolean
 ) {
     val focusManager = LocalFocusManager.current
@@ -308,7 +312,15 @@ private fun TransactionsBody(
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!uiState.isLoading && !uiState.hasError) {
+                    if (uiState.hasError) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(onClick = {
+                            focusManager.clearFocus()
+                            onRetry()
+                        }) {
+                            Text(stringResource(R.string.transactions_action_retry))
+                        }
+                    } else if (!uiState.isLoading) {
                         Spacer(modifier = Modifier.height(8.dp))
                         when {
                             isPlainAccountEmpty -> {
@@ -758,7 +770,7 @@ private fun SummaryAmountsBlock(
     val showMarketTag = displayRows.size > 1
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val useStackedRows = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.25f
+        val useStackedRows = maxWidth < 320.dp || LocalDensity.current.fontScale > 1.2f
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (useStackedRows) {
                 displayRows.forEach { marketSummary ->
@@ -849,7 +861,9 @@ private fun SummaryKeyValueRow(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.End
+            textAlign = TextAlign.End,
+            softWrap = true,
+            maxLines = Int.MAX_VALUE
         )
     }
 }
@@ -867,9 +881,9 @@ private fun AutoResizeSummaryAmountText(
         text = text,
         fontSize = textSize.sp,
         fontWeight = FontWeight.Medium,
-        maxLines = if (textSize <= minTextSize) 2 else 1,
+        maxLines = if (textSize <= minTextSize) Int.MAX_VALUE else 1,
         softWrap = textSize <= minTextSize,
-        overflow = TextOverflow.Clip,
+        overflow = TextOverflow.Visible,
         modifier = modifier,
         onTextLayout = { result ->
             if (result.didOverflowWidth && textSize > minTextSize) {

@@ -399,8 +399,7 @@ private class GroupBucket(val groupId: String, val title: String) {
 
 internal fun buildGroupSectionsFromRows(
     rows: List<PreparedTransactionRow>,
-    groupMode: TransactionGroupMode,
-    @Suppress("UNUSED_PARAMETER") zoneId: ZoneId = ZoneId.systemDefault()
+    groupMode: TransactionGroupMode
 ): List<TransactionGroupSection> {
     if (rows.isEmpty() || groupMode == TransactionGroupMode.NONE) return emptyList()
 

@@ -210,6 +210,11 @@ private data class FilterPresentationParams(
     val groupMode: TransactionGroupMode
 )
 
+private data class ComputedTransactionsState(
+    val uiState: TransactionsUiState,
+    val computedEffectiveAccountIds: Set<Int>?
+)
+
 internal fun transactionsScreenUiStates(
     snapshots: Flow<MultiAccountTransactionSnapshot>,
     accountFilterPrefs: Flow<TransactionAccountFilterPreference>,
@@ -237,12 +242,25 @@ internal fun transactionsScreenUiStates(
         )
     }.distinctUntilChanged()
 
+    val clockDatesFlow = valuationClock
+        .map { millis ->
+            val zone = zoneIdProvider()
+            Instant.ofEpochMilli(millis).atZone(zone).toLocalDate() to zone
+        }
+        .distinctUntilChanged()
+
+    // Re-prepare rows only when timezone actually changes, never on regular 60s clock ticks.
+    val clockZoneFlow = clockDatesFlow
+        .map { (_, zone) -> zone }
+        .distinctUntilChanged()
+
     val upstream = combine(
         snapshots,
         effectiveAccountScopeFlow,
         accountsFlow,
-        sortOrders
-    ) { snapshot, scope, accounts, sortOrder ->
+        sortOrders,
+        clockZoneFlow
+    ) { snapshot, scope, accounts, sortOrder, zoneId ->
         val isMulti = when (val ids = scope.effectiveAccountIds) {
             null -> accounts.size > 1
             else -> ids.size > 1
@@ -274,7 +292,8 @@ internal fun transactionsScreenUiStates(
             val sortedTransactions = sortTransactions(snapshot.transactions, sortOrder)
             val rows = prepareTransactionRows(
                 snapshot = snapshot.copy(transactions = sortedTransactions),
-                accounts = accounts
+                accounts = accounts,
+                timeZone = TimeZone.getTimeZone(zoneId)
             )
             PreparedAccountScopeState(
                 isLoading = false,
@@ -303,13 +322,6 @@ internal fun transactionsScreenUiStates(
         )
     }
 
-    val clockDatesFlow = valuationClock
-        .map { millis ->
-            val zone = zoneIdProvider()
-            Instant.ofEpochMilli(millis).atZone(zone).toLocalDate() to zone
-        }
-        .distinctUntilChanged()
-
     val resolvedDateFilters = combine(dateRangeFilters, clockDatesFlow) { filter, (today, zoneId) ->
         ResolvedDateRangeFilter.normalize(filter, today, zoneId)
     }.distinctUntilChanged()
@@ -328,7 +340,7 @@ internal fun transactionsScreenUiStates(
 
     // Data computation is completely decoupled from expandedGroupIds and holdingsActiveAccountId metadata.
     val computedDataFlow = combine(upstream, filterParams) { prepared, params ->
-        if (prepared.isLoading || prepared.hasError) {
+        val uiState = if (prepared.isLoading || prepared.hasError) {
             TransactionsUiState(
                 query = params.query,
                 isLoading = prepared.isLoading,
@@ -382,9 +394,14 @@ internal fun transactionsScreenUiStates(
                 groupSections = groupSections
             )
         }
+        ComputedTransactionsState(
+            uiState = uiState,
+            computedEffectiveAccountIds = prepared.effectiveAccountIds
+        )
     }
         .flowOn(Dispatchers.Default)
-        .onEach { computed ->
+        .onEach { computedState ->
+            val computed = computedState.uiState
             if (!computed.isLoading && !computed.hasError && onValidGroupIdsChanged != null) {
                 val validGroupIds = if (computed.groupMode == TransactionGroupMode.NONE) {
                     emptySet()
@@ -399,24 +416,43 @@ internal fun transactionsScreenUiStates(
         computedDataFlow,
         expandedGroupIds,
         holdingsActiveAccountIds
-    ) { computed, expandedIds, holdingsAccountId ->
-        val activeExpanded = if (computed.isLoading || computed.hasError || computed.groupMode == TransactionGroupMode.NONE) {
-            emptySet()
+    ) { computedState, expandedIds, holdingsAccountId ->
+        val computed = computedState.uiState
+        val expectedEffectiveIds = resolveEffectiveAccountIds(computed.accountFilter, holdingsAccountId)
+        if (!computed.isLoading && !computed.hasError && computedState.computedEffectiveAccountIds != expectedEffectiveIds) {
+            TransactionsUiState(
+                query = computed.query,
+                isLoading = true,
+                hasError = false,
+                accountFilter = computed.accountFilter,
+                holdingsActiveAccountId = holdingsAccountId,
+                savedCustomAccountIds = computed.savedCustomAccountIds,
+                accounts = computed.accounts,
+                isMultiAccount = isMultiAccountScope(computed.accountFilter, holdingsAccountId, computed.accounts.size),
+                dateRangeFilter = computed.dateRangeFilter,
+                groupMode = computed.groupMode,
+                sortOrder = computed.sortOrder,
+                expandedGroupIds = emptySet()
+            )
         } else {
-            val validIds = computed.groupSections.mapTo(mutableSetOf()) { it.groupId }
-            expandedIds.intersect(validIds)
+            val activeExpanded = if (computed.isLoading || computed.hasError || computed.groupMode == TransactionGroupMode.NONE) {
+                emptySet()
+            } else {
+                val validIds = computed.groupSections.mapTo(mutableSetOf()) { it.groupId }
+                expandedIds.intersect(validIds)
+            }
+            computed.copy(
+                accountId = holdingsAccountId,
+                holdingsActiveAccountId = holdingsAccountId,
+                expandedGroupIds = activeExpanded
+            )
         }
-        computed.copy(
-            accountId = holdingsAccountId,
-            holdingsActiveAccountId = holdingsAccountId,
-            expandedGroupIds = activeExpanded
-        )
     }
 }
 
 class TransactionsViewModel(
     stockDao: StockDao,
-    transactionListRepository: TransactionListRepository,
+    private val transactionListRepository: TransactionListRepository,
     private val settingsDataStore: SettingsDataStore,
     valuationClock: Flow<Long> = valuationClockFlow(),
     zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() }
@@ -505,6 +541,10 @@ class TransactionsViewModel(
 
     fun collapseAllGroups() {
         _expandedGroupIds.value = emptySet()
+    }
+
+    fun retry() {
+        transactionListRepository.retry()
     }
 
     val uiState: StateFlow<TransactionsUiState> = transactionsScreenUiStates(

@@ -134,7 +134,7 @@ class TransactionsFilteringSupportTest {
         val accounts = listOf(Account(id = 1, name = "國泰證券"), Account(id = 2, name = "富邦證券"))
         val rows = prepareTransactionRows(snapshot, accounts, Locale.TAIWAN, TimeZone.getTimeZone("Asia/Taipei"))
 
-        val monthGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.MONTH, taipeiZone)
+        val monthGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.MONTH)
         assertEquals(listOf("2026/12", "2025/12"), monthGroups.map { it.title })
         assertEquals(listOf("M:2026-12", "M:2025-12"), monthGroups.map { it.groupId })
         assertEquals(2, monthGroups[0].summary.transactionCount)
@@ -142,10 +142,10 @@ class TransactionsFilteringSupportTest {
         assertEquals(50_000.0, monthGroups[0].summary.marketSummaries[0].buyAmount, 0.001)
         assertEquals(25.5, monthGroups[0].summary.marketSummaries[1].dividendIncome, 0.001)
 
-        val yearGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.YEAR, taipeiZone)
+        val yearGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.YEAR)
         assertEquals(listOf("2026", "2025"), yearGroups.map { it.title })
 
-        val dayGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.DAY, taipeiZone)
+        val dayGroups = buildGroupSectionsFromRows(rows, TransactionGroupMode.DAY)
         assertEquals(listOf("2026/12/16", "2026/12/10", "2025/12/16"), dayGroups.map { it.title })
 
         val byAccountName = filterPreparedTransactionRows(rows, null, "富邦")
@@ -271,12 +271,153 @@ class TransactionsFilteringSupportTest {
             val rows = prepareTransactionRows(snapshot.copy(transactions = sorted), accounts, Locale.TAIWAN, TimeZone.getTimeZone("Asia/Taipei"))
             val filtered = filterPreparedTransactionRows(rows, null, "2330")
             val summary = calculatePreparedTransactionSummary(filtered)
-            val groups = buildGroupSectionsFromRows(filtered, TransactionGroupMode.MONTH, taipeiZone)
+            val groups = buildGroupSectionsFromRows(filtered, TransactionGroupMode.MONTH)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
 
             println("PERF[$count]: ${elapsedMs}ms (filtered=${filtered.size}, groups=${groups.size}, txCount=${summary.transactionCount})")
             assertEquals(count / 2, summary.transactionCount)
             assertTrue("Expected $count transactions pipeline under 5000ms, took ${elapsedMs}ms", elapsedMs < 5_000.0)
+        }
+    }
+
+    @Test
+    fun followHoldingsFastAccountSwitchAndDelayedSnapshotShowsLoadingWithoutStaleData() = runBlocking {
+        val txAccount1 = StockTransaction(
+            id = 1, stockCode = "2330", market = "TW", accountId = 1,
+            date = dayMillis(2026, 12, 16), recordTime = 1L, type = "買進", expense = 10_000.0
+        )
+        val txAccount2 = StockTransaction(
+            id = 2, stockCode = "2317", market = "TW", accountId = 2,
+            date = dayMillis(2026, 12, 16), recordTime = 2L, type = "買進", expense = 20_000.0
+        )
+        val snapshots = MutableStateFlow(
+            MultiAccountTransactionSnapshot(
+                stocks = listOf(
+                    Stock(name = "台積電", code = "2330", market = "TW"),
+                    Stock(name = "鴻海", code = "2317", market = "TW")
+                ),
+                transactions = listOf(txAccount1),
+                accountIds = setOf(1),
+                isLoaded = true
+            )
+        )
+        val prefs = MutableStateFlow(
+            TransactionAccountFilterPreference(TransactionAccountFilterMode.FOLLOW_HOLDINGS, emptySet())
+        )
+        val holdingsAccount = MutableStateFlow(1)
+        val accounts = MutableStateFlow(listOf(Account(id = 1, name = "國泰"), Account(id = 2, name = "富邦")))
+
+        val states = Channel<TransactionsUiState>(Channel.UNLIMITED)
+        val job = launch {
+            transactionsScreenUiStates(
+                snapshots = snapshots,
+                accountFilterPrefs = prefs,
+                holdingsActiveAccountIds = holdingsAccount,
+                accountsFlow = accounts,
+                dateRangeFilters = MutableStateFlow(DateRangeFilter()),
+                searchQueries = MutableStateFlow(""),
+                groupModes = MutableStateFlow(TransactionGroupMode.MONTH),
+                sortOrders = MutableStateFlow(TransactionSortOrder.DATE_DESC),
+                expandedGroupIds = MutableStateFlow(emptySet()),
+                valuationClock = MutableStateFlow(dayMillis(2026, 12, 16)),
+                zoneIdProvider = { taipeiZone }
+            ).collect { states.send(it) }
+        }
+        suspend fun next(predicate: (TransactionsUiState) -> Boolean): TransactionsUiState = withTimeout(5_000) {
+            var state = states.receive()
+            while (!predicate(state)) state = states.receive()
+            state
+        }
+
+        try {
+            val initial = next { !it.isLoading && it.resultCount == 1 }
+            assertEquals(10_000.0, initial.summary.marketSummaries.single().buyAmount, 0.001)
+
+            // Rapidly switch holdings account 1 -> 2 -> 3 -> 2 while snapshot is still delayed on account 1
+            holdingsAccount.value = 2
+            holdingsAccount.value = 3
+            holdingsAccount.value = 2
+            val loadingState = next { it.holdingsActiveAccountId == 2 && it.isLoading }
+            assertTrue(loadingState.sections.isEmpty())
+            assertTrue(loadingState.groupSections.isEmpty())
+            assertEquals(0, loadingState.summary.transactionCount)
+
+            // Delayed snapshot arrives for account 2
+            snapshots.value = snapshots.value.copy(transactions = listOf(txAccount2), accountIds = setOf(2))
+            val settled = next { !it.isLoading && it.holdingsActiveAccountId == 2 }
+            assertEquals(1, settled.resultCount)
+            assertEquals(20_000.0, settled.summary.marketSummaries.single().buyAmount, 0.001)
+            assertEquals("2317", settled.groupSections.single().transactions.single().transaction.stockCode)
+        } finally {
+            job.cancel()
+            states.cancel()
+        }
+    }
+
+    @Test
+    fun timezoneChangeRecomputesDatesAndGroupingEvenInAllDateMode() = runBlocking {
+        // 2026-12-31 16:00 UTC == 2027-01-01 00:00 Asia/Taipei == 2026-12-31 11:00 America/New_York
+        val instantMillis = LocalDate.of(2027, 1, 1).atStartOfDay(taipeiZone).toInstant().toEpochMilli()
+        val tx = StockTransaction(
+            id = 1, stockCode = "2330", market = "TW", accountId = 1,
+            date = instantMillis, recordTime = 1L, type = "買進", expense = 10_000.0
+        )
+        val snapshots = MutableStateFlow(
+            MultiAccountTransactionSnapshot(
+                stocks = listOf(Stock(name = "台積電", code = "2330", market = "TW")),
+                transactions = listOf(tx),
+                accountIds = null,
+                isLoaded = true
+            )
+        )
+        var currentZone = taipeiZone
+        val clock = MutableStateFlow(instantMillis)
+        var groupRecomputations = 0
+
+        val states = Channel<TransactionsUiState>(Channel.UNLIMITED)
+        val job = launch {
+            transactionsScreenUiStates(
+                snapshots = snapshots,
+                accountFilterPrefs = MutableStateFlow(
+                    TransactionAccountFilterPreference(TransactionAccountFilterMode.ALL, emptySet())
+                ),
+                holdingsActiveAccountIds = MutableStateFlow(1),
+                accountsFlow = MutableStateFlow(listOf(Account(id = 1, name = "國泰"))),
+                dateRangeFilters = MutableStateFlow(DateRangeFilter(TransactionDateFilterMode.ALL)),
+                searchQueries = MutableStateFlow(""),
+                groupModes = MutableStateFlow(TransactionGroupMode.MONTH),
+                sortOrders = MutableStateFlow(TransactionSortOrder.DATE_DESC),
+                expandedGroupIds = MutableStateFlow(emptySet()),
+                valuationClock = clock,
+                zoneIdProvider = { currentZone },
+                onValidGroupIdsChanged = { groupRecomputations++ }
+            ).collect { states.send(it) }
+        }
+        suspend fun next(predicate: (TransactionsUiState) -> Boolean): TransactionsUiState = withTimeout(5_000) {
+            var state = states.receive()
+            while (!predicate(state)) state = states.receive()
+            state
+        }
+
+        try {
+            val taipeiState = next { !it.isLoading && it.groupSections.isNotEmpty() }
+            assertEquals("2027/01", taipeiState.groupSections.single().title)
+            assertEquals("01/01", taipeiState.groupSections.single().transactions.single().shortDateText)
+            val countAfterInit = groupRecomputations
+
+            // Same-day / same-timezone clock tick must NOT recompute rows in ALL mode
+            clock.value = instantMillis + 60_000L
+            kotlinx.coroutines.delay(50)
+            assertEquals(countAfterInit, groupRecomputations)
+
+            // Timezone changes to America/New_York -> must update to 2026/12 & 12/31
+            currentZone = ZoneId.of("America/New_York")
+            clock.value = instantMillis + 120_000L
+            val nyState = next { !it.isLoading && it.groupSections.firstOrNull()?.title == "2026/12" }
+            assertEquals("12/31", nyState.groupSections.single().transactions.single().shortDateText)
+        } finally {
+            job.cancel()
+            states.cancel()
         }
     }
 
