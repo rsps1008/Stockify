@@ -2182,6 +2182,10 @@ class SettingsViewModel(
             settingsDataStore.setHoldingsOrder(emptyList())
             settingsDataStore.setRealizedHoldingsOrder(emptyList())
             settingsDataStore.setActiveAccountId(0)
+            settingsDataStore.setTransactionsAccountFilter(
+                com.rsps1008.stockify.data.TransactionAccountFilterMode.FOLLOW_HOLDINGS,
+                emptySet()
+            )
             settingsDataStore.clearRealtimeStockInfoCache()
             twseStockHistoryService?.clearCache()
             _message.value = "所有持股、帳戶與排序資料已刪除"

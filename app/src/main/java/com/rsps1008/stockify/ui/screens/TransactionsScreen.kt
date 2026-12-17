@@ -1,56 +1,99 @@
 package com.rsps1008.stockify.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import com.rsps1008.stockify.R
 import com.rsps1008.stockify.StockifyApplication
-import com.rsps1008.stockify.ui.navigation.Screen
-import com.rsps1008.stockify.ui.theme.StockifyAppTheme
-import com.rsps1008.stockify.ui.viewmodel.TransactionDateCashFlowTotal
-import com.rsps1008.stockify.ui.viewmodel.TransactionsViewModel
-import com.rsps1008.stockify.ui.viewmodel.TransactionsUiState
-import com.rsps1008.stockify.ui.viewmodel.ViewModelFactory
+import com.rsps1008.stockify.data.AccountFilter
+import com.rsps1008.stockify.data.HoldingCalculationSupport
+import com.rsps1008.stockify.data.StockMarket
+import com.rsps1008.stockify.data.TransactionAccountFilterMode
+import com.rsps1008.stockify.data.TransactionDateFilterMode
+import com.rsps1008.stockify.data.TransactionGroupMode
+import com.rsps1008.stockify.data.TransactionSortOrder
 import com.rsps1008.stockify.data.formatMarketAmount
 import com.rsps1008.stockify.data.formatShareCount
+import com.rsps1008.stockify.ui.navigation.Screen
+import com.rsps1008.stockify.ui.theme.StockifyAppTheme
+import com.rsps1008.stockify.ui.viewmodel.DateRangeFilter
+import com.rsps1008.stockify.ui.viewmodel.TransactionDateCashFlowTotal
+import com.rsps1008.stockify.ui.viewmodel.TransactionGroupSection
+import com.rsps1008.stockify.ui.viewmodel.TransactionMarketSummary
+import com.rsps1008.stockify.ui.viewmodel.TransactionSummary
+import com.rsps1008.stockify.ui.viewmodel.TransactionsUiState
+import com.rsps1008.stockify.ui.viewmodel.TransactionsViewModel
+import com.rsps1008.stockify.ui.viewmodel.ViewModelFactory
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -71,7 +114,14 @@ fun TransactionsScreen(navController: NavController) {
         searchQuery = searchQuery,
         onSearchQueryChange = viewModel::updateSearchQuery,
         onAddTransaction = { navController.navigate(Screen.AddTransaction.createRoute()) },
-        onTransactionClick = { navController.navigate(Screen.TransactionDetail.createRoute(it)) }
+        onTransactionClick = { navController.navigate(Screen.TransactionDetail.createRoute(it)) },
+        onApplyAccountFilter = viewModel::applyAccountFilter,
+        onApplyDateRangeFilter = viewModel::applyDateRangeFilter,
+        onSelectGroupMode = viewModel::selectGroupMode,
+        onSelectSortOrder = viewModel::selectSortOrder,
+        onToggleGroupExpanded = viewModel::toggleGroupExpanded,
+        onExpandAllGroups = viewModel::expandAllGroups,
+        onCollapseAllGroups = viewModel::collapseAllGroups
     )
 }
 
@@ -81,7 +131,14 @@ internal fun TransactionsContent(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     onAddTransaction: () -> Unit,
-    onTransactionClick: (Int) -> Unit
+    onTransactionClick: (Int) -> Unit,
+    onApplyAccountFilter: (TransactionAccountFilterMode, Set<Int>) -> Unit = { _, _ -> },
+    onApplyDateRangeFilter: (DateRangeFilter) -> Unit = {},
+    onSelectGroupMode: (TransactionGroupMode) -> Unit = {},
+    onSelectSortOrder: (TransactionSortOrder) -> Unit = {},
+    onToggleGroupExpanded: (String) -> Unit = {},
+    onExpandAllGroups: () -> Unit = {},
+    onCollapseAllGroups: () -> Unit = {}
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
         TransactionsBody(
@@ -90,6 +147,13 @@ internal fun TransactionsContent(
             onSearchQueryChange = onSearchQueryChange,
             onAddTransaction = onAddTransaction,
             onTransactionClick = onTransactionClick,
+            onApplyAccountFilter = onApplyAccountFilter,
+            onApplyDateRangeFilter = onApplyDateRangeFilter,
+            onSelectGroupMode = onSelectGroupMode,
+            onSelectSortOrder = onSelectSortOrder,
+            onToggleGroupExpanded = onToggleGroupExpanded,
+            onExpandAllGroups = onExpandAllGroups,
+            onCollapseAllGroups = onCollapseAllGroups,
             compactLayout = maxHeight < 400.dp
         )
     }
@@ -102,89 +166,189 @@ private fun TransactionsBody(
     onSearchQueryChange: (String) -> Unit,
     onAddTransaction: () -> Unit,
     onTransactionClick: (Int) -> Unit,
+    onApplyAccountFilter: (TransactionAccountFilterMode, Set<Int>) -> Unit,
+    onApplyDateRangeFilter: (DateRangeFilter) -> Unit,
+    onSelectGroupMode: (TransactionGroupMode) -> Unit,
+    onSelectSortOrder: (TransactionSortOrder) -> Unit,
+    onToggleGroupExpanded: (String) -> Unit,
+    onExpandAllGroups: () -> Unit,
+    onCollapseAllGroups: () -> Unit,
     compactLayout: Boolean
 ) {
     val focusManager = LocalFocusManager.current
+    var showAccountSheet by remember { mutableStateOf(false) }
+    var showDateSheet by remember { mutableStateOf(false) }
+    var isSummaryExpanded by rememberSaveable { mutableStateOf(true) }
+
+    val accountFilterText = resolveAccountFilterDisplayText(uiState)
+    val dateFilterText = resolveDateFilterDisplayText(uiState.dateRangeFilter)
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (!compactLayout) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 16.dp),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                SampledResourceImage(
-                    resId = R.drawable.stockify,
-                    contentDescription = "Stockify Logo",
-                    modifier = Modifier.fillMaxWidth(0.35f).height(40.dp)
-                )
-            }
+            TransactionsTopHeader(
+                sortOrder = uiState.sortOrder,
+                onSelectSortOrder = onSelectSortOrder
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            FilterChipsRow(
+                accountText = accountFilterText,
+                dateText = dateFilterText,
+                onAccountClick = { showAccountSheet = true },
+                onDateClick = { showDateSheet = true }
+            )
+            Spacer(modifier = Modifier.height(8.dp))
         } else {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
 
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchQueryChange,
-            label = { Text("搜尋交易") },
-            placeholder = { Text("代號、名稱、類型、筆記或日期") },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.transactions_search_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchQueryChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "清除搜尋")
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.transactions_search_clear_cd)
+                        )
                     }
-                }
-            },
-            supportingText = {
-                if (!uiState.isLoading) {
-                    Text(
-                        if (uiState.query.isBlank()) "共 ${uiState.totalCount} 筆交易"
-                        else "找到 ${uiState.resultCount} 筆，共 ${uiState.totalCount} 筆"
-                    )
                 }
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
         )
 
-        if (uiState.isLoading || uiState.sections.isEmpty()) {
+        if (!compactLayout) {
+            Spacer(modifier = Modifier.height(6.dp))
+            GroupModeSegmentedRow(
+                selectedMode = uiState.groupMode,
+                onSelectMode = onSelectGroupMode
+            )
+            if (!uiState.isLoading && !uiState.hasError) {
+                Spacer(modifier = Modifier.height(6.dp))
+                GlobalSummaryCard(
+                    summary = uiState.summary,
+                    isExpanded = isSummaryExpanded,
+                    onToggleExpanded = { isSummaryExpanded = !isSummaryExpanded },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            if (!uiState.isLoading && !uiState.hasError &&
+                uiState.groupMode != TransactionGroupMode.NONE &&
+                uiState.groupSections.isNotEmpty()
+            ) {
+                GroupExpandCollapseBar(
+                    groupCount = uiState.groupSections.size,
+                    onExpandAll = onExpandAllGroups,
+                    onCollapseAll = onCollapseAllGroups
+                )
+            }
+        }
+
+        val hasItems = if (uiState.groupMode == TransactionGroupMode.NONE) {
+            uiState.sections.isNotEmpty()
+        } else {
+            uiState.groupSections.isNotEmpty()
+        }
+
+        if (uiState.isLoading || uiState.hasError || !hasItems) {
+            if (compactLayout) {
+                Spacer(modifier = Modifier.height(6.dp))
+                FilterChipsRow(
+                    accountText = accountFilterText,
+                    dateText = dateFilterText,
+                    onAccountClick = { showAccountSheet = true },
+                    onDateClick = { showDateSheet = true }
+                )
+            }
             Box(
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val isPlainAccountEmpty = !uiState.isLoading &&
+                        !uiState.hasError &&
+                        uiState.totalCount == 0 &&
+                        uiState.accountFilter == AccountFilter.FollowHoldings &&
+                        uiState.dateRangeFilter.mode == TransactionDateFilterMode.ALL &&
+                        uiState.query.isBlank()
                     Text(
                         text = when {
-                            uiState.isLoading -> "正在載入交易紀錄…"
-                            uiState.totalCount == 0 -> "目前帳戶尚無交易紀錄"
-                            else -> "找不到符合的交易"
+                            uiState.isLoading -> stringResource(R.string.transactions_loading)
+                            uiState.hasError -> stringResource(R.string.transactions_error)
+                            isPlainAccountEmpty -> stringResource(R.string.transactions_empty_account)
+                            else -> stringResource(R.string.transactions_empty_filtered)
                         },
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!uiState.isLoading) {
-                        TextButton(onClick = {
-                            focusManager.clearFocus()
-                            if (uiState.totalCount == 0) onAddTransaction() else onSearchQueryChange("")
-                        }) {
-                            Text(if (uiState.totalCount == 0) "新增交易" else "清除搜尋條件")
+                    if (!uiState.isLoading && !uiState.hasError) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        when {
+                            isPlainAccountEmpty -> {
+                                TextButton(onClick = {
+                                    focusManager.clearFocus()
+                                    onAddTransaction()
+                                }) {
+                                    Text(stringResource(R.string.transactions_action_add))
+                                }
+                            }
+                            uiState.query.isNotBlank() -> {
+                                TextButton(onClick = {
+                                    focusManager.clearFocus()
+                                    onSearchQueryChange("")
+                                }) {
+                                    Text(stringResource(R.string.transactions_action_clear_search))
+                                }
+                            }
+                            else -> {
+                                TextButton(onClick = {
+                                    focusManager.clearFocus()
+                                    onApplyDateRangeFilter(DateRangeFilter())
+                                    onApplyAccountFilter(
+                                        TransactionAccountFilterMode.FOLLOW_HOLDINGS,
+                                        uiState.savedCustomAccountIds
+                                    )
+                                }) {
+                                    Text(stringResource(R.string.transactions_action_clear_filters))
+                                }
+                            }
                         }
                     }
                 }
             }
         } else {
-            if (!compactLayout) {
+            if (!compactLayout && uiState.groupMode == TransactionGroupMode.NONE) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     TransactionsListHeader()
                 }
             }
-            key(uiState.accountId, uiState.query) {
+            val listKey = remember(
+                uiState.accountFilter,
+                uiState.holdingsActiveAccountId,
+                uiState.dateRangeFilter,
+                uiState.query,
+                uiState.groupMode,
+                uiState.sortOrder
+            ) {
+                "${uiState.accountFilter}:${uiState.holdingsActiveAccountId}:${uiState.dateRangeFilter}:${uiState.query}:${uiState.groupMode}:${uiState.sortOrder}"
+            }
+            key(listKey) {
                 val listState = rememberLazyListState()
                 LazyColumn(
                     state = listState,
@@ -194,39 +358,588 @@ private fun TransactionsBody(
                         .padding(horizontal = 16.dp)
                 ) {
                     if (compactLayout) {
-                        item(key = "columns", contentType = "columns") {
-                            TransactionsListHeader()
-                        }
-                    }
-                    uiState.sections.forEach { section ->
-                        item(key = "date:${section.date}", contentType = "date") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = section.date,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f)
+                        item(key = "compact_controls", contentType = "compact_controls") {
+                            Column(modifier = Modifier.padding(top = 8.dp)) {
+                                TransactionsTopHeader(
+                                    sortOrder = uiState.sortOrder,
+                                    onSelectSortOrder = onSelectSortOrder,
+                                    horizontalPadding = 0.dp
                                 )
-                                DailyCashFlowTotals(section.cashFlowTotals)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                FilterChipsRow(
+                                    accountText = accountFilterText,
+                                    dateText = dateFilterText,
+                                    onAccountClick = { showAccountSheet = true },
+                                    onDateClick = { showDateSheet = true },
+                                    horizontalPadding = 0.dp
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                GroupModeSegmentedRow(
+                                    selectedMode = uiState.groupMode,
+                                    onSelectMode = onSelectGroupMode,
+                                    horizontalPadding = 0.dp
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                GlobalSummaryCard(
+                                    summary = uiState.summary,
+                                    isExpanded = isSummaryExpanded,
+                                    onToggleExpanded = { isSummaryExpanded = !isSummaryExpanded }
+                                )
+                                if (uiState.groupMode != TransactionGroupMode.NONE && uiState.groupSections.isNotEmpty()) {
+                                    GroupExpandCollapseBar(
+                                        groupCount = uiState.groupSections.size,
+                                        onExpandAll = onExpandAllGroups,
+                                        onCollapseAll = onCollapseAllGroups,
+                                        horizontalPadding = 0.dp
+                                    )
+                                }
+                                if (uiState.groupMode == TransactionGroupMode.NONE) {
+                                    TransactionsListHeader()
+                                }
                             }
                         }
-                        items(
-                            items = section.transactions,
-                            key = { it.transaction.id },
-                            contentType = { "transaction" }
-                        ) { transaction ->
-                            TransactionRow(transaction) {
-                                focusManager.clearFocus()
-                                onTransactionClick(it)
+                    }
+
+                    if (uiState.groupMode == TransactionGroupMode.NONE) {
+                        uiState.sections.forEach { section ->
+                            item(key = "date:${section.date}", contentType = "date") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = section.date,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DailyCashFlowTotals(section.cashFlowTotals)
+                                }
+                            }
+                            items(
+                                items = section.transactions,
+                                key = { it.transaction.id },
+                                contentType = { "transaction" }
+                            ) { transaction ->
+                                TransactionRow(
+                                    transaction = transaction,
+                                    showAccountName = uiState.isMultiAccount
+                                ) {
+                                    focusManager.clearFocus()
+                                    onTransactionClick(it)
+                                }
+                            }
+                        }
+                    } else {
+                        uiState.groupSections.forEach { group ->
+                            val isExpanded = group.groupId in uiState.expandedGroupIds
+                            item(key = "group:${group.groupId}", contentType = "group_header") {
+                                GroupSectionHeaderCard(
+                                    group = group,
+                                    isExpanded = isExpanded,
+                                    onToggle = { onToggleGroupExpanded(group.groupId) }
+                                )
+                            }
+                            if (isExpanded) {
+                                val showTxDate = uiState.groupMode == TransactionGroupMode.YEAR ||
+                                    uiState.groupMode == TransactionGroupMode.MONTH
+                                items(
+                                    items = group.transactions,
+                                    key = { "${group.groupId}:${it.transaction.id}" },
+                                    contentType = { "group_transaction" }
+                                ) { transaction ->
+                                    TransactionRow(
+                                        transaction = transaction,
+                                        showAccountName = uiState.isMultiAccount,
+                                        showDate = showTxDate
+                                    ) {
+                                        focusManager.clearFocus()
+                                        onTransactionClick(it)
+                                    }
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showAccountSheet) {
+        AccountFilterBottomSheet(
+            currentFilter = uiState.accountFilter,
+            savedCustomAccountIds = uiState.savedCustomAccountIds,
+            holdingsActiveAccountId = uiState.holdingsActiveAccountId,
+            accounts = uiState.accounts,
+            onApply = onApplyAccountFilter,
+            onDismiss = { showAccountSheet = false }
+        )
+    }
+
+    if (showDateSheet) {
+        DateRangeFilterBottomSheet(
+            currentFilter = uiState.dateRangeFilter,
+            onApply = onApplyDateRangeFilter,
+            onDismiss = { showDateSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun TransactionsTopHeader(
+    sortOrder: TransactionSortOrder,
+    onSelectSortOrder: (TransactionSortOrder) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+            .padding(top = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.transactions_title),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Box {
+            IconButton(onClick = { showSortMenu = true }) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = stringResource(R.string.transactions_sort_desc_cd)
+                )
+            }
+            DropdownMenu(
+                expanded = showSortMenu,
+                onDismissRequest = { showSortMenu = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.transactions_sort_date_desc)) },
+                    trailingIcon = {
+                        if (sortOrder == TransactionSortOrder.DATE_DESC) {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                        }
+                    },
+                    onClick = {
+                        onSelectSortOrder(TransactionSortOrder.DATE_DESC)
+                        showSortMenu = false
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.transactions_sort_date_asc)) },
+                    trailingIcon = {
+                        if (sortOrder == TransactionSortOrder.DATE_ASC) {
+                            Icon(Icons.Default.Check, contentDescription = null)
+                        }
+                    },
+                    onClick = {
+                        onSelectSortOrder(TransactionSortOrder.DATE_ASC)
+                        showSortMenu = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterChipsRow(
+    accountText: String,
+    dateText: String,
+    onAccountClick: () -> Unit,
+    onDateClick: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterSelectorBox(
+            label = stringResource(R.string.transactions_filter_account_label),
+            value = accountText,
+            onClick = onAccountClick,
+            modifier = Modifier.weight(1f)
+        )
+        FilterSelectorBox(
+            label = stringResource(R.string.transactions_filter_date_label),
+            value = dateText,
+            onClick = onDateClick,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun FilterSelectorBox(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun GroupModeSegmentedRow(
+    selectedMode: TransactionGroupMode,
+    onSelectMode: (TransactionGroupMode) -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    val options = listOf(
+        TransactionGroupMode.NONE to R.string.transactions_mode_list,
+        TransactionGroupMode.YEAR to R.string.transactions_mode_year,
+        TransactionGroupMode.MONTH to R.string.transactions_mode_month,
+        TransactionGroupMode.DAY to R.string.transactions_mode_day
+    )
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+    ) {
+        options.forEachIndexed { index, (mode, labelRes) ->
+            val shape = when (index) {
+                0 -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+                options.lastIndex -> RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+                else -> RoundedCornerShape(0.dp)
+            }
+            SegmentedButton(
+                shape = shape,
+                selected = selectedMode == mode,
+                onClick = { onSelectMode(mode) },
+                icon = {},
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+            ) {
+                Text(
+                    text = stringResource(labelRes),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSummaryCard(
+    summary: TransactionSummary,
+    isExpanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(durationMillis = 280))
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = 12.dp,
+                vertical = if (isExpanded) 10.dp else 4.dp
+            )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.transactions_summary_matching_count,
+                        summary.transactionCount
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (isExpanded) {
+                        Icons.Default.ArrowDropUp
+                    } else {
+                        Icons.Default.ArrowDropDown
+                    },
+                    contentDescription = stringResource(
+                        if (isExpanded) {
+                            R.string.transactions_group_collapse_cd
+                        } else {
+                            R.string.transactions_group_expand_cd
+                        }
+                    ),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (isExpanded) {
+                Spacer(modifier = Modifier.height(6.dp))
+                SummaryAmountsBlock(marketSummaries = summary.marketSummaries)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryAmountsBlock(
+    marketSummaries: List<TransactionMarketSummary>
+) {
+    val displayRows = if (marketSummaries.isEmpty()) {
+        listOf(TransactionMarketSummary(StockMarket.TW, 0.0, 0.0, 0.0))
+    } else {
+        marketSummaries
+    }
+    val showMarketTag = displayRows.size > 1
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = stringResource(R.string.transactions_summary_buy_amount),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = stringResource(R.string.transactions_summary_sell_amount),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = stringResource(R.string.transactions_summary_dividend_income),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        displayRows.forEach { marketSummary ->
+            val prefix = when {
+                marketSummary.market == StockMarket.US -> "US$"
+                showMarketTag -> "NT$"
+                else -> "$"
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "$prefix${formatMarketAmount(marketSummary.buyAmount, marketSummary.market)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "$prefix${formatMarketAmount(marketSummary.sellAmount, marketSummary.market)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "$prefix${formatMarketAmount(marketSummary.dividendIncome, marketSummary.market)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupExpandCollapseBar(
+    groupCount: Int,
+    onExpandAll: () -> Unit,
+    onCollapseAll: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.transactions_group_count, groupCount),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(onClick = onExpandAll) {
+            Text(stringResource(R.string.transactions_group_expand_all))
+        }
+        TextButton(onClick = onCollapseAll) {
+            Text(stringResource(R.string.transactions_group_collapse_all))
+        }
+    }
+}
+
+@Composable
+private fun GroupSectionHeaderCard(
+    group: TransactionGroupSection,
+    isExpanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Surface(
+        onClick = onToggle,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = group.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.transactions_group_tx_count,
+                            group.summary.transactionCount
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (isExpanded) {
+                        Icons.Default.KeyboardArrowUp
+                    } else {
+                        Icons.Default.KeyboardArrowDown
+                    },
+                    contentDescription = stringResource(
+                        if (isExpanded) {
+                            R.string.transactions_group_collapse_cd
+                        } else {
+                            R.string.transactions_group_expand_cd
+                        }
+                    ),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            SummaryAmountsBlock(marketSummaries = group.summary.marketSummaries)
+        }
+    }
+}
+
+@Composable
+private fun resolveAccountFilterDisplayText(uiState: TransactionsUiState): String {
+    val allLabel = stringResource(R.string.transactions_filter_account_all)
+    val defaultName = stringResource(R.string.transactions_filter_account_default_name)
+    return when (val filter = uiState.accountFilter) {
+        AccountFilter.FollowHoldings -> {
+            val targetName = if (uiState.holdingsActiveAccountId <= 0) {
+                allLabel
+            } else {
+                uiState.accounts.find { it.id == uiState.holdingsActiveAccountId }?.name
+                    ?: defaultName
+            }
+            stringResource(R.string.transactions_filter_account_follow_format, targetName)
+        }
+        AccountFilter.All -> allLabel
+        is AccountFilter.Selected -> {
+            when (filter.accountIds.size) {
+                0 -> allLabel
+                1 -> {
+                    val id = filter.accountIds.first()
+                    uiState.accounts.find { it.id == id }?.name ?: defaultName
+                }
+                else -> stringResource(
+                    R.string.transactions_filter_account_selected_count,
+                    filter.accountIds.size
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun resolveDateFilterDisplayText(filter: DateRangeFilter): String {
+    val formatter = remember { DateTimeFormatter.ofPattern("yyyy/MM/dd") }
+    return when (filter.mode) {
+        TransactionDateFilterMode.ALL -> stringResource(R.string.transactions_filter_date_all)
+        TransactionDateFilterMode.THIS_MONTH -> stringResource(R.string.transactions_filter_date_this_month)
+        TransactionDateFilterMode.LAST_MONTH -> stringResource(R.string.transactions_filter_date_last_month)
+        TransactionDateFilterMode.THIS_YEAR -> stringResource(R.string.transactions_filter_date_this_year)
+        TransactionDateFilterMode.LAST_YEAR -> stringResource(R.string.transactions_filter_date_last_year)
+        TransactionDateFilterMode.CUSTOM -> {
+            val start = filter.customStartMillis
+            val end = filter.customEndMillis
+            if (start != null && end != null) {
+                val zoneId = ZoneId.systemDefault()
+                val startText = Instant.ofEpochMilli(start).atZone(zoneId).toLocalDate().format(formatter)
+                val endText = Instant.ofEpochMilli(end).atZone(zoneId).toLocalDate().format(formatter)
+                "$startText - $endText"
+            } else {
+                stringResource(R.string.transactions_filter_date_custom)
             }
         }
     }
@@ -273,7 +986,13 @@ private fun TransactionsListHeader() {
 }
 
 @Composable
-private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: (Int) -> Unit) {
+private fun TransactionRow(
+    transaction: TransactionUiState,
+    showAccountName: Boolean = false,
+    showDate: Boolean = false,
+    onTransactionClick: (Int) -> Unit
+) {
+    val dividendAmount = HoldingCalculationSupport.resolveDividendIncome(transaction.transaction)
     val amountText = when (transaction.transaction.type) {
         "買進" -> formatMarketAmount(-transaction.transaction.expense, transaction.market)
         "融資買進" -> {
@@ -291,7 +1010,7 @@ private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: 
         "融券賣出" -> formatMarketAmount(transaction.transaction.income, transaction.market)
         "買券還券" -> formatMarketAmount(-transaction.transaction.expense, transaction.market)
         "融券補償" -> formatMarketAmount(-transaction.transaction.shortCompensation, transaction.market)
-        "配息" -> formatMarketAmount(transaction.transaction.income, transaction.market)
+        "配息" -> formatMarketAmount(dividendAmount, transaction.market)
         "配股" -> "0"
         "減資" -> String.format(Locale.US, "%,.0f", transaction.transaction.cashReturned)
         "分割" -> "-"
@@ -310,6 +1029,8 @@ private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: 
         else -> StockifyAppTheme.stockColors.gain
     }
 
+    val rowDateFormatter = remember { DateTimeFormatter.ofPattern("MM/dd") }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -320,12 +1041,29 @@ private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: 
         Column(modifier = Modifier.weight(1.5f)) {
             Text(
                 text = transaction.stockName,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            val subtitle = buildList {
+                if (showDate) {
+                    val dateText = Instant.ofEpochMilli(transaction.transaction.date)
+                        .atZone(ZoneId.systemDefault())
+                        .toLocalDate()
+                        .format(rowDateFormatter)
+                    add(dateText)
+                }
+                add(transaction.transaction.stockCode)
+                if (showAccountName && transaction.accountName.isNotBlank()) {
+                    add(transaction.accountName)
+                }
+            }.joinToString(" · ")
             Text(
-                text = transaction.transaction.stockCode,
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -337,7 +1075,7 @@ private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: 
             } else {
                 "賣${formatShareCount(transaction.transaction.sellShares)}股"
             }
-            "配息" -> "配息${formatMarketAmount(transaction.transaction.income, transaction.market)}元"
+            "配息" -> "配息${formatMarketAmount(dividendAmount, transaction.market)}元"
             "配股" -> "配股${formatShareCount(transaction.transaction.dividendShares)}股"
             "減資" -> "減資${String.format(Locale.US, "%.1f", transaction.transaction.capitalReductionRatio)}%"
             "分割" -> "分割(1→${transaction.transaction.stockSplitRatio.toInt()})"
@@ -354,7 +1092,7 @@ private fun TransactionRow(transaction: TransactionUiState, onTransactionClick: 
         Text(
             text = transactionText,
             style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1.5f), 
+            modifier = Modifier.weight(1.5f),
             textAlign = TextAlign.Center
         )
 

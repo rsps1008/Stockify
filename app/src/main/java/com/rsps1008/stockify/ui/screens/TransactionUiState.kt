@@ -7,5 +7,6 @@ import com.rsps1008.stockify.data.StockTransaction
 data class TransactionUiState(
     @Embedded val transaction: StockTransaction,
     val stockName: String,
-    val market: String = StockMarket.TW
+    val market: String = StockMarket.TW,
+    val accountName: String = ""
 )

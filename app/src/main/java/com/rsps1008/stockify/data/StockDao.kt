@@ -96,6 +96,9 @@ interface StockDao {
     @Query("SELECT * FROM stock_transactions WHERE 帳戶ID = :accountId ORDER BY 日期 DESC, 紀錄時間 DESC, id DESC")
     fun getTransactionsForAccount(accountId: Int): Flow<List<StockTransaction>>
 
+    @Query("SELECT * FROM stock_transactions WHERE 帳戶ID IN (:accountIds) ORDER BY 日期 DESC, 紀錄時間 DESC, id DESC")
+    fun getTransactionsForAccounts(accountIds: List<Int>): Flow<List<StockTransaction>>
+
     @Query("SELECT * FROM stock_transactions WHERE 帳戶ID IN (:sourceId, :targetId) ORDER BY id")
     suspend fun getTransactionsForTransfer(sourceId: Int, targetId: Int): List<StockTransaction>
 

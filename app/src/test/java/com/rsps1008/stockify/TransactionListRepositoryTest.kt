@@ -77,6 +77,56 @@ class TransactionListRepositoryTest {
         }
     }
 
+    @Test
+    fun observeTransactionsForAccountsQueriesSingleMultiAndAllAccounts() = runBlocking {
+        val t1 = StockTransaction(id = 1, stockCode = "2330", accountId = 1, date = 1L, recordTime = 1L, type = "買進")
+        val t2 = StockTransaction(id = 2, stockCode = "2317", accountId = 2, date = 2L, recordTime = 2L, type = "買進")
+        val t3 = StockTransaction(id = 3, stockCode = "0050", accountId = 3, date = 3L, recordTime = 3L, type = "買進")
+        val allTransactions = listOf(t1, t2, t3)
+        val accountIdsFlow = MutableStateFlow<Set<Int>?>(setOf(1, 3))
+        val multiAccountQueries = mutableListOf<List<Int>>()
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getHeldStocks" -> flowOf(emptyList<com.rsps1008.stockify.data.Stock>())
+                "getAllTransactions" -> flowOf(allTransactions)
+                "getTransactionsForAccount" -> {
+                    val id = args!![0] as Int
+                    flowOf(allTransactions.filter { it.accountId == id })
+                }
+                "getTransactionsForAccounts" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val ids = args!![0] as List<Int>
+                    multiAccountQueries += ids
+                    flowOf(allTransactions.filter { it.accountId in ids })
+                }
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val repository = TransactionListRepository(stockDao, flowOf(0), scope)
+            val flow = repository.observeTransactionsForAccounts(accountIdsFlow)
+
+            val multi = withTimeout(1_000L) { flow.first { it.isLoaded && it.accountIds == setOf(1, 3) } }
+            assertEquals(listOf(t1, t3), multi.transactions)
+            assertEquals(listOf(listOf(1, 3)), multiAccountQueries)
+
+            accountIdsFlow.value = null
+            val all = withTimeout(1_000L) { flow.first { it.isLoaded && it.accountIds == null } }
+            assertEquals(allTransactions, all.transactions)
+
+            accountIdsFlow.value = emptySet()
+            val empty = withTimeout(1_000L) { flow.first { it.isLoaded && it.accountIds == emptySet<Int>() } }
+            assertTrue(empty.transactions.isEmpty())
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun proxyStockDao(
         allTransactions: Flow<List<StockTransaction>>,

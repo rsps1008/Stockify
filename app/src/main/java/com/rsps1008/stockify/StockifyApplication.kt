@@ -339,7 +339,8 @@ class StockifyApplication : Application() {
         transactionListRepository = TransactionListRepository(
             stockDao = database.stockDao(),
             activeAccountIdFlow = settingsDataStore.activeAccountIdFlow,
-            applicationScope = applicationScope
+            applicationScope = applicationScope,
+            transactionsAccountFilterPreferenceFlow = settingsDataStore.transactionsAccountFilterPreferenceFlow
         )
     }
 

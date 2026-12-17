@@ -174,6 +174,10 @@ class SettingsDataStore private constructor(
     private val appLockPinHashKey = stringPreferencesKey("app_lock_pin_hash")
     private val appLockBiometricEnabledKey = booleanPreferencesKey("app_lock_biometric_enabled")
     private val lastUpdateHighlightsVersionKey = stringPreferencesKey("last_update_highlights_version")
+    private val transactionsAccountFilterModeKey = stringPreferencesKey("transactions_account_filter_mode")
+    private val transactionsSelectedAccountIdsKey = stringPreferencesKey("transactions_selected_account_ids")
+    private val transactionsGroupModeKey = stringPreferencesKey("transactions_group_mode")
+    private val transactionsSortOrderKey = stringPreferencesKey("transactions_sort_order")
 
     internal suspend fun getTaiwanHolidayCalendar(year: Int): TaiwanHolidayCalendarSnapshot? {
         val key = stringPreferencesKey("taiwan_holiday_calendar_$year")
@@ -1199,6 +1203,64 @@ class SettingsDataStore private constructor(
             } else {
                 it.remove(appLockBiometricEnabledKey)
             }
+        }
+    }
+
+    val transactionsAccountFilterPreferenceFlow: Flow<TransactionAccountFilterPreference> = dataStoreInstance.data
+        .map { preferences ->
+            val mode = preferences[transactionsAccountFilterModeKey]?.let { raw ->
+                runCatching { TransactionAccountFilterMode.valueOf(raw) }.getOrNull()
+            } ?: TransactionAccountFilterMode.FOLLOW_HOLDINGS
+            val selectedIds = preferences[transactionsSelectedAccountIdsKey]
+                ?.split(',')
+                ?.mapNotNull { it.trim().toIntOrNull() }
+                ?.filter { it > 0 }
+                ?.toSet()
+                ?: emptySet()
+            TransactionAccountFilterPreference(mode = mode, selectedAccountIds = selectedIds)
+        }
+        .distinctUntilChanged()
+
+    val transactionsGroupModeFlow: Flow<TransactionGroupMode> = dataStoreInstance.data
+        .map { preferences ->
+            preferences[transactionsGroupModeKey]?.let { raw ->
+                runCatching { TransactionGroupMode.valueOf(raw) }.getOrNull()
+            } ?: TransactionGroupMode.NONE
+        }
+        .distinctUntilChanged()
+
+    val transactionsSortOrderFlow: Flow<TransactionSortOrder> = dataStoreInstance.data
+        .map { preferences ->
+            preferences[transactionsSortOrderKey]?.let { raw ->
+                runCatching { TransactionSortOrder.valueOf(raw) }.getOrNull()
+            } ?: TransactionSortOrder.DATE_DESC
+        }
+        .distinctUntilChanged()
+
+    suspend fun setTransactionsAccountFilter(
+        mode: TransactionAccountFilterMode,
+        selectedAccountIds: Set<Int>
+    ) {
+        dataStoreInstance.edit { preferences ->
+            preferences[transactionsAccountFilterModeKey] = mode.name
+            val normalizedIds = selectedAccountIds.filter { it > 0 }.sorted()
+            if (normalizedIds.isEmpty()) {
+                preferences.remove(transactionsSelectedAccountIdsKey)
+            } else {
+                preferences[transactionsSelectedAccountIdsKey] = normalizedIds.joinToString(",")
+            }
+        }
+    }
+
+    suspend fun setTransactionsGroupMode(mode: TransactionGroupMode) {
+        dataStoreInstance.edit { preferences ->
+            preferences[transactionsGroupModeKey] = mode.name
+        }
+    }
+
+    suspend fun setTransactionsSortOrder(order: TransactionSortOrder) {
+        dataStoreInstance.edit { preferences ->
+            preferences[transactionsSortOrderKey] = order.name
         }
     }
 

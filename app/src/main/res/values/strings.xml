@@ -2,4 +2,78 @@
     <string name="app_name">韭菜記帳本</string>
     <string name="setting_include_future_transactions_title">納入未來日期的交易</string>
     <string name="setting_include_future_transactions_description">開啟後，尚未到達交易日期的紀錄也會納入目前的持股、資產、股息及損益等相關計算。</string>
+
+    <!-- Transactions screen -->
+    <string name="transactions_title">交易明細</string>
+    <string name="transactions_sort_desc_cd">排序選項</string>
+    <string name="transactions_sort_date_desc">交易日期：由新到舊</string>
+    <string name="transactions_sort_date_asc">交易日期：由舊到新</string>
+
+    <!-- Account filter -->
+    <string name="transactions_filter_account_label">帳戶</string>
+    <string name="transactions_filter_account_all">全部帳戶</string>
+    <string name="transactions_filter_account_follow_format">跟隨持股（%1$s）</string>
+    <string name="transactions_filter_account_selected_count">已選 %1$d 個帳戶</string>
+    <string name="transactions_filter_account_default_name">預設帳戶</string>
+    <string name="transactions_account_sheet_title">選擇帳戶</string>
+    <string name="transactions_account_sheet_subtitle">選擇交易明細的帳戶篩選方式</string>
+    <string name="transactions_account_mode_follow_title">跟隨持股頁面</string>
+    <string name="transactions_account_mode_follow_desc">自動同步持股頁面的帳戶選擇</string>
+    <string name="transactions_account_mode_follow_current">目前：%1$s</string>
+    <string name="transactions_account_mode_all_title">全部帳戶</string>
+    <string name="transactions_account_mode_all_desc">不受持股帳戶選擇影響</string>
+    <string name="transactions_account_mode_custom_title">自訂帳戶</string>
+    <string name="transactions_account_mode_custom_desc">獨立選取一個或多個帳戶</string>
+    <string name="transactions_account_select_all">全選</string>
+    <string name="transactions_account_clear">清除</string>
+    <string name="transactions_account_apply_count">套用（%1$d 個帳戶）</string>
+    <string name="transactions_account_empty_hint">請至少選擇一個帳戶</string>
+
+    <!-- Date filter -->
+    <string name="transactions_filter_date_label">日期</string>
+    <string name="transactions_filter_date_all">全部日期</string>
+    <string name="transactions_filter_date_this_month">本月</string>
+    <string name="transactions_filter_date_last_month">上個月</string>
+    <string name="transactions_filter_date_this_year">今年</string>
+    <string name="transactions_filter_date_last_year">去年</string>
+    <string name="transactions_filter_date_custom">自訂日期區間</string>
+    <string name="transactions_date_sheet_title">選擇日期範圍</string>
+    <string name="transactions_date_start_label">開始日期</string>
+    <string name="transactions_date_end_label">結束日期</string>
+    <string name="transactions_date_range_invalid">開始日期不得晚於結束日期</string>
+
+    <!-- Common sheet actions -->
+    <string name="transactions_action_apply">套用</string>
+    <string name="transactions_action_cancel">取消</string>
+    <string name="transactions_action_reset">重設</string>
+    <string name="transactions_action_close">關閉</string>
+    <string name="transactions_action_confirm">確定</string>
+
+    <!-- Search, group modes, summary -->
+    <string name="transactions_search_label">搜尋交易</string>
+    <string name="transactions_search_placeholder">搜尋代號、名稱、筆記或日期</string>
+    <string name="transactions_search_clear_cd">清除搜尋</string>
+    <string name="transactions_mode_list">逐筆</string>
+    <string name="transactions_mode_year">按年</string>
+    <string name="transactions_mode_month">按月</string>
+    <string name="transactions_mode_day">按日</string>
+    <string name="transactions_summary_matching_count">符合篩選條件・共 %1$d 筆交易</string>
+    <string name="transactions_summary_buy_amount">買入金額</string>
+    <string name="transactions_summary_sell_amount">賣出金額</string>
+    <string name="transactions_summary_dividend_income">股息收入</string>
+    <string name="transactions_group_count">共 %1$d 個群組</string>
+    <string name="transactions_group_expand_all">全部展開</string>
+    <string name="transactions_group_collapse_all">全部收合</string>
+    <string name="transactions_group_tx_count">共 %1$d 筆交易</string>
+    <string name="transactions_group_expand_cd">展開群組</string>
+    <string name="transactions_group_collapse_cd">收合群組</string>
+
+    <!-- States -->
+    <string name="transactions_loading">正在載入交易紀錄…</string>
+    <string name="transactions_error">載入交易紀錄時發生錯誤</string>
+    <string name="transactions_empty_account">目前帳戶尚無交易紀錄</string>
+    <string name="transactions_empty_filtered">沒有符合條件的交易紀錄</string>
+    <string name="transactions_action_add">新增交易</string>
+    <string name="transactions_action_clear_search">清除搜尋條件</string>
+    <string name="transactions_action_clear_filters">重設篩選條件</string>
 </resources>

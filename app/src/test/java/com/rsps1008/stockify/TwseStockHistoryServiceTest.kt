@@ -66,6 +66,7 @@ class TwseStockHistoryServiceTest {
         override suspend fun getTransactionsForStockCodesAndMarket(market: String, stockCodes: List<String>): List<StockTransaction> = emptyList()
         override suspend fun getMaxTransactionId(): Int = 0
         override fun getTransactionsForAccount(accountId: Int): Flow<List<StockTransaction>> = flowOf(emptyList())
+        override fun getTransactionsForAccounts(accountIds: List<Int>): Flow<List<StockTransaction>> = flowOf(emptyList())
         override fun getTransactionsWithStock(): Flow<List<TransactionWithStock>> = flowOf(emptyList())
         override fun getTransactionById(transactionId: Int): Flow<StockTransaction?> = flowOf(null)
         override fun getMarginRepaymentsForLot(lotId: String, stockCode: String, market: String, accountId: Int): Flow<List<StockTransaction>> = flowOf(emptyList())
