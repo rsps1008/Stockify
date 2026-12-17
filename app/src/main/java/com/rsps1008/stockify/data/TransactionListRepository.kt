@@ -4,25 +4,27 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 
 data class TransactionListSnapshot(
     val stocks: List<Stock> = emptyList(),
     val transactions: List<StockTransaction> = emptyList(),
     val accountId: Int = 0,
     val isLoaded: Boolean = false,
-    val hasError: Boolean = false
+    val hasError: Boolean = false,
+    val retryGeneration: Long = 0L
 )
 
 data class MultiAccountTransactionSnapshot(
@@ -30,10 +32,11 @@ data class MultiAccountTransactionSnapshot(
     val transactions: List<StockTransaction> = emptyList(),
     val accountIds: Set<Int>? = null,
     val isLoaded: Boolean = false,
-    val hasError: Boolean = false
+    val hasError: Boolean = false,
+    val retryGeneration: Long = 0L
 )
 
-private fun <T> Flow<T>.retryWithBoundedBackoff(
+internal fun <T> Flow<T>.retryWithBoundedBackoff(
     maxRetries: Int = 2,
     baseDelayMillis: Long = 300L
 ): Flow<T> = retryWhen { cause, attempt ->
@@ -47,6 +50,14 @@ private fun <T> Flow<T>.retryWithBoundedBackoff(
         true
     }
 }
+
+private data class ScopedQueryResult<Scope, Value>(
+    val scope: Scope,
+    val value: Value,
+    val isLoaded: Boolean,
+    val hasError: Boolean,
+    val retryGeneration: Long
+)
 
 /**
  * Keeps the transaction-list source data available while the application process lives.
@@ -63,22 +74,33 @@ class TransactionListRepository(
     private val maxRetries: Int = 2,
     private val retryBaseDelayMillis: Long = 300L
 ) {
-    private val retryTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val retryGeneration = MutableStateFlow(0L)
 
-    fun retry() {
-        retryTrigger.tryEmit(Unit)
+    fun retry(): Long = retryGeneration.updateAndGet { it + 1L }
+
+    private fun <T> MutableStateFlow<T>.updateAndGet(transform: (T) -> T): T {
+        while (true) {
+            val prev = value
+            val next = transform(prev)
+            if (compareAndSet(prev, next)) return next
+        }
     }
 
-    private val heldStocksStatusFlow: StateFlow<Pair<List<Stock>, Boolean>> = retryTrigger
-        .onStart { emit(Unit) }
-        .flatMapLatest {
-            stockDao.getHeldStocks()
-                .map { it to false }
-                .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                .catch { cause ->
-                    if (cause is CancellationException) throw cause
-                    emit(emptyList<Stock>() to true)
+    private val heldStocksStatusFlow: StateFlow<ScopedQueryResult<Unit, List<Stock>>> = retryGeneration
+        .flatMapLatest { gen ->
+            flow {
+                if (gen > 0L) {
+                    emit(ScopedQueryResult(Unit, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                 }
+                stockDao.getHeldStocks()
+                    .map { ScopedQueryResult(Unit, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                    .catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        emit(ScopedQueryResult(Unit, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                    }
+                    .collect { emit(it) }
+            }
         }
         .stateIn(
             scope = applicationScope,
@@ -86,38 +108,46 @@ class TransactionListRepository(
                 stopTimeoutMillis = 5_000L,
                 replayExpirationMillis = 0L
             ),
-            initialValue = emptyList<Stock>() to false
+            initialValue = ScopedQueryResult(Unit, emptyList(), isLoaded = false, hasError = false, retryGeneration = 0L)
         )
 
     private val accountScopedTransactions = combine(
         activeAccountIdFlow.distinctUntilChanged(),
-        retryTrigger.onStart { emit(Unit) }
-    ) { accountId, _ -> accountId }
-        .flatMapLatest { accountId ->
-            val transactions = if (accountId == 0) {
-                stockDao.getAllTransactions()
-            } else {
-                stockDao.getTransactionsForAccount(accountId)
-            }
-            transactions
-                .map { Triple(accountId, it, false) }
-                .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                .catch { cause ->
-                    if (cause is CancellationException) throw cause
-                    emit(Triple(accountId, emptyList(), true))
+        retryGeneration
+    ) { accountId, gen -> accountId to gen }
+        .flatMapLatest { (accountId, gen) ->
+            flow {
+                if (gen > 0L) {
+                    emit(ScopedQueryResult(accountId, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                 }
+                val transactions = if (accountId == 0) {
+                    stockDao.getAllTransactions()
+                } else {
+                    stockDao.getTransactionsForAccount(accountId)
+                }
+                transactions
+                    .map { ScopedQueryResult(accountId, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                    .catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        emit(ScopedQueryResult(accountId, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                    }
+                    .collect { emit(it) }
+            }
         }
 
     val snapshot: StateFlow<TransactionListSnapshot> = combine(
         heldStocksStatusFlow,
         accountScopedTransactions
     ) { stocksResult, scopedTransactions ->
+        val isLoaded = stocksResult.isLoaded && scopedTransactions.isLoaded
         TransactionListSnapshot(
-            stocks = stocksResult.first,
-            transactions = scopedTransactions.second,
-            accountId = scopedTransactions.first,
-            isLoaded = true,
-            hasError = stocksResult.second || scopedTransactions.third
+            stocks = stocksResult.value,
+            transactions = scopedTransactions.value,
+            accountId = scopedTransactions.scope,
+            isLoaded = isLoaded,
+            hasError = isLoaded && (stocksResult.hasError || scopedTransactions.hasError),
+            retryGeneration = minOf(stocksResult.retryGeneration, scopedTransactions.retryGeneration)
         )
     }.stateIn(
         scope = applicationScope,
@@ -156,34 +186,42 @@ class TransactionListRepository(
     ): Flow<MultiAccountTransactionSnapshot> {
         val scopedTransactions = combine(
             accountIdsFlow.distinctUntilChanged(),
-            retryTrigger.onStart { emit(Unit) }
-        ) { accountIds, _ -> accountIds }
-            .flatMapLatest { accountIds ->
-                val transactions = when {
-                    accountIds == null -> stockDao.getAllTransactions()
-                    accountIds.isEmpty() -> flowOf(emptyList())
-                    accountIds.size == 1 -> stockDao.getTransactionsForAccount(accountIds.first())
-                    else -> stockDao.getTransactionsForAccounts(accountIds.sorted())
-                }
-                transactions
-                    .map { Triple(accountIds, it, false) }
-                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                    .catch { cause ->
-                        if (cause is CancellationException) throw cause
-                        emit(Triple(accountIds, emptyList(), true))
+            retryGeneration
+        ) { accountIds, gen -> accountIds to gen }
+            .flatMapLatest { (accountIds, gen) ->
+                flow {
+                    if (gen > 0L) {
+                        emit(ScopedQueryResult(accountIds, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                     }
+                    val transactions = when {
+                        accountIds == null -> stockDao.getAllTransactions()
+                        accountIds.isEmpty() -> flowOf(emptyList())
+                        accountIds.size == 1 -> stockDao.getTransactionsForAccount(accountIds.first())
+                        else -> stockDao.getTransactionsForAccounts(accountIds.sorted())
+                    }
+                    transactions
+                        .map { ScopedQueryResult(accountIds, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                        .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                        .catch { cause ->
+                            if (cause is CancellationException) throw cause
+                            emit(ScopedQueryResult(accountIds, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                        }
+                        .collect { emit(it) }
+                }
             }
 
         return combine(
             heldStocksStatusFlow,
             scopedTransactions
         ) { stocksResult, scoped ->
+            val isLoaded = stocksResult.isLoaded && scoped.isLoaded
             MultiAccountTransactionSnapshot(
-                stocks = stocksResult.first,
-                transactions = scoped.second,
-                accountIds = scoped.first,
-                isLoaded = true,
-                hasError = stocksResult.second || scoped.third
+                stocks = stocksResult.value,
+                transactions = scoped.value,
+                accountIds = scoped.scope,
+                isLoaded = isLoaded,
+                hasError = isLoaded && (stocksResult.hasError || scoped.hasError),
+                retryGeneration = minOf(stocksResult.retryGeneration, scoped.retryGeneration)
             )
         }
     }

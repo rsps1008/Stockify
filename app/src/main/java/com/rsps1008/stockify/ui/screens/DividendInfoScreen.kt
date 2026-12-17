@@ -11,17 +11,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
+import com.rsps1008.stockify.R
 import com.rsps1008.stockify.StockifyApplication
+import com.rsps1008.stockify.data.StockMarket
 import com.rsps1008.stockify.data.dividend.YahooDividendRepository
 import com.rsps1008.stockify.ui.navigation.Screen
+import com.rsps1008.stockify.ui.viewmodel.DividendInfoUiState
 import com.rsps1008.stockify.ui.viewmodel.DividendInfoViewModel
-import com.rsps1008.stockify.ui.viewmodel.ViewModelFactory
 import com.rsps1008.stockify.ui.viewmodel.DividendItemUiState
+import com.rsps1008.stockify.ui.viewmodel.ViewModelFactory
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -38,40 +44,127 @@ fun DividendInfoScreen(navController: NavController) {
         )
     )
 
-    val dividendList by viewModel.dividendList.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
 
+    DividendInfoScreenContent(
+        uiState = uiState,
+        onBack = { navController.popBackStack() },
+        onRefresh = { viewModel.refresh() },
+        onStockClick = { stockCode ->
+            navController.navigate(Screen.StockDetail.createRoute(stockCode, StockMarket.TW))
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DividendInfoScreenContent(
+    uiState: DividendInfoUiState,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onStockClick: (String) -> Unit
+) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("最新配息配股") },
+                title = { Text(stringResource(R.string.dividend_info_title)) },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.dividend_info_back_cd)
+                        )
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.refresh() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = stringResource(R.string.dividend_info_refresh_cd)
+                        )
                     }
                 }
             )
         }
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(
-                items = dividendList,
-                key = { item -> item.stockCode }
-            ) { item ->
-                DividendInfoCard(
-                    item = item,
-                    onClick = { navController.navigate(Screen.StockDetail.createRoute(item.stockCode, com.rsps1008.stockify.data.StockMarket.TW)) }
-                )
+        when {
+            uiState.isLoading && uiState.items.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = stringResource(R.string.dividend_info_loading),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            uiState.hasError && uiState.items.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.dividend_info_error_load_holdings),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        TextButton(onClick = onRefresh) {
+                            Text(stringResource(R.string.dividend_info_action_retry))
+                        }
+                    }
+                }
+            }
+            !uiState.isLoading && !uiState.hasError && uiState.items.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.dividend_info_empty),
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(
+                        items = uiState.items,
+                        key = { item -> item.stockCode }
+                    ) { item ->
+                        DividendInfoCard(
+                            item = item,
+                            onClick = { onStockClick(item.stockCode) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -89,7 +182,7 @@ fun DividendInfoCard(item: DividendItemUiState, onClick: () -> Unit) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "${item.stockName} (${item.stockCode})",
@@ -107,7 +200,7 @@ fun DividendInfoCard(item: DividendItemUiState, onClick: () -> Unit) {
             // Cash Dividend
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("現金股利", style = MaterialTheme.typography.bodyMedium)
-                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                Column(horizontalAlignment = Alignment.End) {
                     if (item.cashDividend != null) {
                         Text("最新: ${item.cashDividend}", style = MaterialTheme.typography.bodyLarge)
                         item.cashDividendDate?.let {
@@ -116,7 +209,7 @@ fun DividendInfoCard(item: DividendItemUiState, onClick: () -> Unit) {
                     } else {
                         Text("最新: -", style = MaterialTheme.typography.bodyMedium)
                     }
-                    
+
                     if (item.lastLocalCashDividend != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text("上次領取: ${item.lastLocalCashDividend}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
@@ -124,13 +217,13 @@ fun DividendInfoCard(item: DividendItemUiState, onClick: () -> Unit) {
                     }
                 }
             }
-            
+
             Spacer(modifier = Modifier.height(12.dp))
 
             // Stock Dividend
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("股票股利", style = MaterialTheme.typography.bodyMedium)
-                Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                Column(horizontalAlignment = Alignment.End) {
                     if (item.stockDividend != null) {
                         Text("最新: ${item.stockDividend}", style = MaterialTheme.typography.bodyLarge)
                         item.stockDividendDate?.let {
@@ -147,14 +240,14 @@ fun DividendInfoCard(item: DividendItemUiState, onClick: () -> Unit) {
                     }
                 }
             }
-            
+
             if (item.errorMessage != null) {
-                 Spacer(modifier = Modifier.height(8.dp))
-                 Text(
-                    text = "錯誤: ${item.errorMessage}",
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.dividend_info_error_prefix, item.errorMessage),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
-                 )
+                )
             }
         }
     }

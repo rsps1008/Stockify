@@ -2,13 +2,26 @@ package com.rsps1008.stockify
 
 import com.rsps1008.stockify.data.*
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.HttpClientEngineBase
+import io.ktor.client.engine.HttpClientEngineConfig
+import io.ktor.client.engine.callContext
+import io.ktor.client.request.HttpRequestData
+import io.ktor.client.request.HttpResponseData
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpProtocolVersion
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.util.date.GMTDate
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.Assert.*
+import java.time.Clock
+import java.time.Instant
 import java.time.YearMonth
+import java.time.ZoneOffset
 
 class TwseStockHistoryServiceTest {
 
@@ -104,16 +117,50 @@ class TwseStockHistoryServiceTest {
 
     @Test
     fun testFetchUsHistory() = runBlocking {
-        val client = HttpClient(CIO)
-        val service = TwseStockHistoryService(client, mockDao)
-        val points = service.fetchHistory("INTL", 1) { step, total ->
-            println("Progress: $step / $total")
+        var requestedUrl = ""
+        var requestedAssetClass: String? = null
+        val client = HttpClient(object : HttpClientEngineBase("us-history-test") {
+            override val config = HttpClientEngineConfig()
+
+            @OptIn(io.ktor.utils.io.InternalAPI::class)
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                requestedUrl = "https://${data.url.host}${data.url.encodedPath}"
+                requestedAssetClass = data.url.parameters["assetclass"]
+                val body = """
+                    {
+                      "data": {
+                        "tradesTable": {
+                          "rows": [
+                            {"date": "11/10/2026", "close": "$125.50"},
+                            {"date": "11/09/2026", "close": "$124.00"}
+                          ]
+                        }
+                      }
+                    }
+                """.trimIndent()
+                return HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = callContext()
+                )
+            }
+        })
+        val fixedClock = Clock.fixed(Instant.parse("2026-11-10T22:00:00Z"), ZoneOffset.UTC)
+        client.use {
+            val service = TwseStockHistoryService(it, mockDao, fixedClock)
+            val points = service.fetchHistory("INTL", 1) { _, _ -> }
+            assertEquals("https://api.nasdaq.com/api/quote/INTL/historical", requestedUrl)
+            assertEquals("etf", requestedAssetClass)
+            assertEquals(
+                listOf(
+                    StockHistoryPoint("2026-11-09", 124.0),
+                    StockHistoryPoint("2026-11-10", 125.5)
+                ),
+                points
+            )
         }
-        println("Fetched points size: ${points.size}")
-        if (points.isNotEmpty()) {
-            println("First point: ${points.first()}")
-            println("Last point: ${points.last()}")
-        }
-        assertTrue(points.isNotEmpty())
     }
 }

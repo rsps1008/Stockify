@@ -15,6 +15,22 @@ import javax.net.ssl.SSLHandshakeException
 class CertificateValidationException(cause: Throwable) :
     IOException("TLS certificate validation failed", cause)
 
+private fun safeLogW(tag: String, message: String, throwable: Throwable? = null) {
+    try {
+        if (throwable == null) Log.w(tag, message) else Log.w(tag, message, throwable)
+    } catch (_: RuntimeException) {
+        // Android's JVM unit-test stub throws for Log calls.
+    }
+}
+
+private fun safeLogE(tag: String, message: String, throwable: Throwable? = null) {
+    try {
+        if (throwable == null) Log.e(tag, message) else Log.e(tag, message, throwable)
+    } catch (_: RuntimeException) {
+        // Android's JVM unit-test stub throws for Log calls.
+    }
+}
+
 suspend fun <T> retryOnTransientNetworkFailure(
     tag: String,
     stockCode: String,
@@ -31,7 +47,7 @@ suspend fun <T> retryOnTransientNetworkFailure(
             throw e
         } catch (e: IOException) {
             if (e.containsCertificateValidationFailure()) {
-                Log.e(
+                safeLogE(
                     tag,
                     "TLS certificate validation failed for $stockCode: ${e.message}",
                     e
@@ -39,7 +55,7 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 throw CertificateValidationException(e)
             }
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "Network request failed for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -47,20 +63,20 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "Transient network error for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying"
             )
             delay(initialDelayMs * attempt)
         } catch (e: CertPathValidatorException) {
-            Log.e(
+            safeLogE(
                 tag,
                 "TLS certificate path validation failed for $stockCode: ${e.message}",
                 e
             )
             throw CertificateValidationException(e)
         } catch (e: CertificateException) {
-            Log.e(
+            safeLogE(
                 tag,
                 "TLS certificate validation failed for $stockCode: ${e.message}",
                 e
@@ -68,7 +84,7 @@ suspend fun <T> retryOnTransientNetworkFailure(
             throw CertificateValidationException(e)
         } catch (e: UnknownHostException) {
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "Host resolution failed for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -76,14 +92,14 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "Host resolution failed for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying"
             )
             delay(initialDelayMs * attempt)
         } catch (e: UnresolvedAddressException) {
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "Unresolved address for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -91,14 +107,14 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "Unresolved address for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying"
             )
             delay(initialDelayMs * attempt)
         } catch (e: ConnectException) {
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "Connection failed for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -106,14 +122,14 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "Connection failed for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying"
             )
             delay(initialDelayMs * attempt)
         } catch (e: SocketTimeoutException) {
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "Timeout for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -121,14 +137,14 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "Timeout for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying"
             )
             delay(initialDelayMs * attempt)
         } catch (e: IllegalStateException) {
             if (attempt >= maxAttempts) {
-                Log.e(
+                safeLogE(
                     tag,
                     "HTTP client state failure for $stockCode after $attempt attempts: ${e.message}",
                     e
@@ -136,7 +152,7 @@ suspend fun <T> retryOnTransientNetworkFailure(
                 return null
             }
 
-            Log.w(
+            safeLogW(
                 tag,
                 "HTTP client state failure for $stockCode on attempt $attempt/$maxAttempts: ${e.message}; retrying",
                 e

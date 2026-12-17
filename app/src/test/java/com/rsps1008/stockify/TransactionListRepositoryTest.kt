@@ -6,10 +6,13 @@ import com.rsps1008.stockify.data.TransactionListRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -204,27 +207,44 @@ class TransactionListRepositoryTest {
         } as StockDao
 
         val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        val repository = TransactionListRepository(
+            stockDao = stockDao,
+            activeAccountIdFlow = flowOf(1),
+            applicationScope = scope,
+            maxRetries = 2,
+            retryBaseDelayMillis = 0L
+        )
+        val states = Channel<com.rsps1008.stockify.data.MultiAccountTransactionSnapshot>(Channel.UNLIMITED)
+        val collectorJob = scope.launch {
+            repository.observeTransactionsForAccounts(flowOf(setOf(1))).collect { states.send(it) }
+        }
+        suspend fun next(
+            predicate: (com.rsps1008.stockify.data.MultiAccountTransactionSnapshot) -> Boolean
+        ): com.rsps1008.stockify.data.MultiAccountTransactionSnapshot = withTimeout(1_000L) {
+            var state = states.receive()
+            while (!predicate(state)) state = states.receive()
+            state
+        }
         try {
-            val repository = TransactionListRepository(
-                stockDao = stockDao,
-                activeAccountIdFlow = flowOf(1),
-                applicationScope = scope,
-                maxRetries = 2,
-                retryBaseDelayMillis = 0L
-            )
-            val flow = repository.observeTransactionsForAccounts(flowOf(setOf(1)))
-
-            // Exhausts initial + 2 retries = 3 attempts -> emits hasError = true
-            val failed = withTimeout(1_000L) { flow.first { it.isLoaded && it.hasError } }
+            // Single continuous subscription: exhausts initial + 2 retries = 3 attempts -> emits hasError = true
+            val failed = next { it.isLoaded && it.hasError }
             assertEquals(3, attempts)
             assertTrue(failed.transactions.isEmpty())
 
-            // Manual retry on the SAME account recovers without changing account
+            // Without calling retry(), the same subscription stays in error and does not re-query
+            delay(50)
+            assertTrue(states.tryReceive().isFailure)
+            assertEquals(3, attempts)
+
+            // Manual retry on the SAME active subscription and SAME account recovers
             shouldFail = false
             repository.retry()
-            val recovered = withTimeout(1_000L) { flow.first { it.isLoaded && !it.hasError } }
+            val recovered = next { it.isLoaded && !it.hasError }
             assertEquals(listOf(t1), recovered.transactions)
+            assertEquals(4, attempts)
         } finally {
+            collectorJob.cancel()
+            states.cancel()
             scope.coroutineContext[Job]?.cancel()
         }
     }

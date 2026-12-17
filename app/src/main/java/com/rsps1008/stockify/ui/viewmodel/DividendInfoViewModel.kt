@@ -59,6 +59,12 @@ data class DividendItemUiState(
     val errorMessage: String? = null
 )
 
+data class DividendInfoUiState(
+    val items: List<DividendItemUiState> = emptyList(),
+    val isLoading: Boolean = true,
+    val hasError: Boolean = false
+)
+
 internal data class LocalDividendSummary(
     val lastCashDividend: Double? = null,
     val lastCashDividendDate: String? = null,
@@ -185,18 +191,32 @@ class DividendInfoViewModel(
         val dateString: String
     )
 
+    private val _uiState = MutableStateFlow(DividendInfoUiState())
+    val uiState: StateFlow<DividendInfoUiState> = _uiState.asStateFlow()
+
     private val _dividendList = MutableStateFlow<List<DividendItemUiState>>(emptyList())
     val dividendList: StateFlow<List<DividendItemUiState>> = _dividendList.asStateFlow()
 
-    private var latestTaiwanStocks: List<TaiwanStockRef> = emptyList()
     private var latestAccountId: Int = 0
-    private var latestIncludeFutureTransactions: Boolean = false
-    private var latestValuationDateMillis: Long = System.currentTimeMillis()
+    private var renderedAccountId: Int? = null
     private var currentGeneration: Long = 0L
+    private var pendingManualRefreshGeneration: Long? = null
     private var refreshJob: Job? = null
     private val yahooRequestSemaphore = Semaphore(permits = 3)
     private val cacheCommitMutex = Mutex()
     private val latestCommittedGenerations = mutableMapOf<String, Long>()
+
+    private fun setUiState(next: DividendInfoUiState) {
+        _uiState.value = next
+        _dividendList.value = next.items
+    }
+
+    private inline fun updateItems(transform: (List<DividendItemUiState>) -> List<DividendItemUiState>) {
+        val nextItems = transform(_uiState.value.items)
+        val nextState = _uiState.value.copy(items = nextItems)
+        _uiState.value = nextState
+        _dividendList.value = nextItems
+    }
 
     init {
         observeHoldingsAndRefresh()
@@ -230,69 +250,114 @@ class DividendInfoViewModel(
                 settingsDataStore.includeFutureTransactionsFlow.distinctUntilChanged(),
                 dateRolloverFlow
             ) { snapshot, activeAccountId, includeFutureTransactions, dateInfo ->
-                if (snapshot.accountId != activeAccountId || snapshot.hasError) {
-                    DividendRefreshScope(
+                when {
+                    !snapshot.isLoaded || snapshot.accountId != activeAccountId -> DividendRefreshScope(
                         stocks = emptyList(),
                         accountId = activeAccountId,
                         includeFutureTransactions = includeFutureTransactions,
                         revisionSignature = emptyList(),
                         currentDate = dateInfo.dateString,
                         valuationDateMillis = dateInfo.valuationDateMillis,
-                        hasSnapshotError = snapshot.hasError
+                        isWaitingForSnapshot = true
                     )
-                } else {
-                    val stocks = buildTaiwanStockRefs(
-                        snapshot = snapshot,
-                        accountId = activeAccountId,
-                        valuationDateMillis = dateInfo.valuationDateMillis,
-                        includeFutureTransactions = includeFutureTransactions
-                    )
-                    val taiwanStockKeys = stocks
-                        .map { stockCacheKey(StockMarket.TW, it.stockCode) }
-                        .toSet()
-                    val revisionSignature = buildTransactionRevisionSignature(
-                        snapshot.transactions,
-                        taiwanStockKeys
-                    )
-                    DividendRefreshScope(
-                        stocks = stocks,
+                    snapshot.hasError -> DividendRefreshScope(
+                        stocks = emptyList(),
                         accountId = activeAccountId,
                         includeFutureTransactions = includeFutureTransactions,
-                        revisionSignature = revisionSignature,
+                        revisionSignature = emptyList(),
                         currentDate = dateInfo.dateString,
-                        valuationDateMillis = dateInfo.valuationDateMillis
+                        valuationDateMillis = dateInfo.valuationDateMillis,
+                        hasSnapshotError = true
                     )
+                    else -> {
+                        val stocks = buildTaiwanStockRefs(
+                            snapshot = snapshot,
+                            accountId = activeAccountId,
+                            valuationDateMillis = dateInfo.valuationDateMillis,
+                            includeFutureTransactions = includeFutureTransactions
+                        )
+                        val taiwanStockKeys = stocks
+                            .map { stockCacheKey(StockMarket.TW, it.stockCode) }
+                            .toSet()
+                        val revisionSignature = buildTransactionRevisionSignature(
+                            snapshot.transactions,
+                            taiwanStockKeys
+                        )
+                        DividendRefreshScope(
+                            stocks = stocks,
+                            accountId = activeAccountId,
+                            includeFutureTransactions = includeFutureTransactions,
+                            revisionSignature = revisionSignature,
+                            currentDate = dateInfo.dateString,
+                            valuationDateMillis = dateInfo.valuationDateMillis
+                        )
+                    }
                 }
             }
                 .distinctUntilChanged()
                 .collect { scope ->
-                    latestTaiwanStocks = scope.stocks
+                    val accountChanged = latestAccountId != scope.accountId
                     latestAccountId = scope.accountId
-                    latestIncludeFutureTransactions = scope.includeFutureTransactions
-                    latestValuationDateMillis = scope.valuationDateMillis
-                    refreshJob?.cancel()
 
-                    if (scope.hasSnapshotError) {
-                        ++currentGeneration
-                        _dividendList.update { existing ->
-                            existing.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: "載入持股資料失敗") }
-                        }
+                    val manualGen = pendingManualRefreshGeneration
+                    if (!accountChanged &&
+                        manualGen != null &&
+                        manualGen == currentGeneration &&
+                        !scope.isWaitingForSnapshot &&
+                        !scope.hasSnapshotError
+                    ) {
+                        // refresh() initiated retry() for this exact account & generation and is
+                        // handling the Yahoo force-fetch itself; do not cancel it.
+                        pendingManualRefreshGeneration = null
+                        return@collect
+                    }
+                    if (!accountChanged &&
+                        manualGen != null &&
+                        manualGen == currentGeneration &&
+                        scope.isWaitingForSnapshot
+                    ) {
                         return@collect
                     }
 
-                    // Invalidate the previous account/transaction snapshot immediately;
-                    // the next load will repopulate it from the current Room and cache data.
-                    _dividendList.value = scope.stocks.map { stock ->
-                        DividendItemUiState(
-                            stockCode = stock.stockCode,
-                            stockName = stock.stockName
-                        )
+                    pendingManualRefreshGeneration = null
+                    refreshJob?.cancel()
+
+                    if (scope.isWaitingForSnapshot) {
+                        ++currentGeneration
+                        renderedAccountId = null
+                        setUiState(DividendInfoUiState(items = emptyList(), isLoading = true, hasError = false))
+                        return@collect
+                    }
+
+                    if (scope.hasSnapshotError) {
+                        ++currentGeneration
+                        renderedAccountId = null
+                        setUiState(DividendInfoUiState(items = emptyList(), isLoading = false, hasError = true))
+                        return@collect
                     }
 
                     if (scope.stocks.isEmpty()) {
                         ++currentGeneration
+                        renderedAccountId = scope.accountId
+                        setUiState(DividendInfoUiState(items = emptyList(), isLoading = false, hasError = false))
                         return@collect
                     }
+
+                    renderedAccountId = scope.accountId
+                    // Invalidate the previous account/transaction snapshot immediately;
+                    // the next load will repopulate it from the current Room and cache data.
+                    setUiState(
+                        DividendInfoUiState(
+                            items = scope.stocks.map { stock ->
+                                DividendItemUiState(
+                                    stockCode = stock.stockCode,
+                                    stockName = stock.stockName
+                                )
+                            },
+                            isLoading = true,
+                            hasError = false
+                        )
+                    )
 
                     val generation = ++currentGeneration
                     refreshJob = activeScope.launch {
@@ -382,7 +447,13 @@ class DividendInfoViewModel(
                     errorMessage = localError
                 )
             }
-            _dividendList.value = sortItems(items)
+            setUiState(
+                DividendInfoUiState(
+                    items = sortItems(items),
+                    isLoading = false,
+                    hasError = false
+                )
+            )
 
             // 3. Only trigger Yahoo network fetch for stocks that haven't been fetched today
             val stocksToRefresh = stocks.filter { stock ->
@@ -409,8 +480,8 @@ class DividendInfoViewModel(
             throw e
         } catch (e: Exception) {
             if (generation != currentGeneration || accountId != latestAccountId) return
-            _dividendList.update { list ->
-                if (generation != currentGeneration || accountId != latestAccountId) return@update list
+            updateItems { list ->
+                if (generation != currentGeneration || accountId != latestAccountId) return@updateItems list
                 list.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: e.message) }
             }
         }
@@ -467,8 +538,8 @@ class DividendInfoViewModel(
 
             if (generation != currentGeneration || accountId != latestAccountId) return
 
-            _dividendList.update { list ->
-                if (generation != currentGeneration || accountId != latestAccountId) return@update list
+            updateItems { list ->
+                if (generation != currentGeneration || accountId != latestAccountId) return@updateItems list
                 sortItems(
                     list.map { item ->
                         if (item.stockCode == stock.stockCode) {
@@ -494,8 +565,8 @@ class DividendInfoViewModel(
             throw e
         } catch (e: Exception) {
             if (generation != currentGeneration || accountId != latestAccountId) return
-            _dividendList.update { list ->
-                if (generation != currentGeneration || accountId != latestAccountId) return@update list
+            updateItems { list ->
+                if (generation != currentGeneration || accountId != latestAccountId) return@updateItems list
                 list.map { item ->
                     if (item.stockCode == stock.stockCode) {
                         item.copy(
@@ -517,10 +588,7 @@ class DividendInfoViewModel(
     fun refresh() {
         refreshJob?.cancel()
         val generation = ++currentGeneration
-
-        _dividendList.update { items ->
-            items.map { it.copy(isLoading = true, errorMessage = null) }
-        }
+        pendingManualRefreshGeneration = null
 
         refreshJob = activeScope.launch {
             val accountId = try {
@@ -535,7 +603,23 @@ class DividendInfoViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                latestIncludeFutureTransactions
+                false
+            }
+
+            if (generation != currentGeneration) return@launch
+            latestAccountId = accountId
+
+            if (renderedAccountId == accountId) {
+                setUiState(
+                    _uiState.value.copy(
+                        items = _uiState.value.items.map { it.copy(isLoading = true, errorMessage = null) },
+                        isLoading = true,
+                        hasError = false
+                    )
+                )
+            } else {
+                renderedAccountId = null
+                setUiState(DividendInfoUiState(items = emptyList(), isLoading = true, hasError = false))
             }
 
             val zone = zoneIdProvider()
@@ -546,51 +630,72 @@ class DividendInfoViewModel(
                 .toEpochMilli() - 1L
             val today = currentDateProvider()
 
-            val snapshot = transactionListRepository.snapshot.value
-            if (snapshot.hasError) {
-                if (generation == currentGeneration) {
-                    _dividendList.update { items ->
-                        items.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: "載入持股資料失敗") }
-                    }
+            val currentSnapshot = transactionListRepository.snapshot.value
+            val snapshot = if (currentSnapshot.hasError) {
+                pendingManualRefreshGeneration = generation
+                val targetRetryGen = transactionListRepository.retry()
+                transactionListRepository.snapshot.first {
+                    it.retryGeneration >= targetRetryGen && it.isLoaded && it.accountId == accountId
                 }
+            } else if (!currentSnapshot.isLoaded || currentSnapshot.accountId != accountId) {
+                pendingManualRefreshGeneration = generation
+                transactionListRepository.snapshot.first { it.isLoaded && it.accountId == accountId }
+            } else {
+                currentSnapshot
+            }
+
+            if (generation != currentGeneration) return@launch
+            val currentActiveAccount = try {
+                settingsDataStore.activeAccountIdFlow.first()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                accountId
+            }
+            if (currentActiveAccount != accountId || generation != currentGeneration) return@launch
+
+            if (snapshot.hasError) {
+                renderedAccountId = null
+                setUiState(DividendInfoUiState(items = emptyList(), isLoading = false, hasError = true))
                 return@launch
             }
 
-            val stocks = if (snapshot.isLoaded && snapshot.accountId == accountId) {
-                buildTaiwanStockRefs(
-                    snapshot = snapshot,
-                    accountId = accountId,
-                    valuationDateMillis = valuationDateMillis,
-                    includeFutureTransactions = includeFutureTransactions
-                )
-            } else {
-                latestTaiwanStocks
-            }
-
-            latestTaiwanStocks = stocks
-            latestAccountId = accountId
-            latestIncludeFutureTransactions = includeFutureTransactions
-            latestValuationDateMillis = valuationDateMillis
+            val stocks = buildTaiwanStockRefs(
+                snapshot = snapshot,
+                accountId = accountId,
+                valuationDateMillis = valuationDateMillis,
+                includeFutureTransactions = includeFutureTransactions
+            )
+            val previousRenderedAccount = renderedAccountId
+            renderedAccountId = accountId
 
             if (stocks.isEmpty()) {
-                if (generation == currentGeneration) {
-                    _dividendList.value = emptyList()
-                }
+                setUiState(DividendInfoUiState(items = emptyList(), isLoading = false, hasError = false))
                 return@launch
             }
 
-            val existingByCode = _dividendList.value.associateBy { it.stockCode }
-            _dividendList.value = stocks.map { stock ->
-                existingByCode[stock.stockCode]?.copy(
-                    stockName = stock.stockName,
-                    isLoading = true,
-                    errorMessage = null
-                ) ?: DividendItemUiState(
-                    stockCode = stock.stockCode,
-                    stockName = stock.stockName,
-                    isLoading = true
-                )
+            val existingByCode = if (previousRenderedAccount == accountId) {
+                _uiState.value.items.associateBy { it.stockCode }
+            } else {
+                emptyMap()
             }
+            setUiState(
+                DividendInfoUiState(
+                    items = stocks.map { stock ->
+                        existingByCode[stock.stockCode]?.copy(
+                            stockName = stock.stockName,
+                            isLoading = true,
+                            errorMessage = null
+                        ) ?: DividendItemUiState(
+                            stockCode = stock.stockCode,
+                            stockName = stock.stockName,
+                            isLoading = true
+                        )
+                    },
+                    isLoading = false,
+                    hasError = false
+                )
+            )
 
             // Manual refresh bypasses loadAndRefreshScope(), so explicitly read the
             // persisted cache first to advance the request sequence after restart
@@ -653,6 +758,7 @@ class DividendInfoViewModel(
         val revisionSignature: List<TransactionRevisionKey>,
         val currentDate: String,
         val valuationDateMillis: Long,
+        val isWaitingForSnapshot: Boolean = false,
         val hasSnapshotError: Boolean = false
     )
 }

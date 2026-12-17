@@ -15,6 +15,7 @@ import com.rsps1008.stockify.data.TransactionListRepository
 import com.rsps1008.stockify.data.TransactionListSnapshot
 import com.rsps1008.stockify.data.TransactionSortOrder
 import com.rsps1008.stockify.data.isAccountMerge
+import com.rsps1008.stockify.data.retryWithBoundedBackoff
 import com.rsps1008.stockify.data.toStockKey
 import com.rsps1008.stockify.data.valuationClockFlow
 import com.rsps1008.stockify.ui.screens.TransactionUiState
@@ -25,6 +26,7 @@ import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,10 +36,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
-import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -215,6 +218,35 @@ private data class ComputedTransactionsState(
     val computedEffectiveAccountIds: Set<Int>?
 )
 
+internal data class AccountsLoadState(
+    val accounts: List<Account> = emptyList(),
+    val isLoaded: Boolean = false,
+    val hasError: Boolean = false
+)
+
+internal fun observeAccountsLoadState(
+    stockDao: StockDao,
+    retryGeneration: Flow<Long>,
+    maxRetries: Int = 2,
+    retryBaseDelayMillis: Long = 300L
+): Flow<AccountsLoadState> =
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    retryGeneration.flatMapLatest { gen ->
+        flow {
+            if (gen > 0L) {
+                emit(AccountsLoadState(isLoaded = false, hasError = false))
+            }
+            stockDao.getAllAccountsFlow()
+                .map { AccountsLoadState(accounts = it, isLoaded = true, hasError = false) }
+                .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                .catch { cause ->
+                    if (cause is CancellationException) throw cause
+                    emit(AccountsLoadState(accounts = emptyList(), isLoaded = true, hasError = true))
+                }
+                .collect { emit(it) }
+        }
+    }
+
 internal fun transactionsScreenUiStates(
     snapshots: Flow<MultiAccountTransactionSnapshot>,
     accountFilterPrefs: Flow<TransactionAccountFilterPreference>,
@@ -227,7 +259,10 @@ internal fun transactionsScreenUiStates(
     expandedGroupIds: Flow<Set<String>>,
     valuationClock: Flow<Long> = valuationClockFlow(),
     zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
-    onValidGroupIdsChanged: ((Set<String>) -> Unit)? = null
+    onValidGroupIdsChanged: ((Set<String>) -> Unit)? = null,
+    accountsLoadFlow: Flow<AccountsLoadState> = accountsFlow.map {
+        AccountsLoadState(accounts = it, isLoaded = true, hasError = false)
+    }
 ): Flow<TransactionsUiState> {
     // Only FollowHoldings reacts to holdingsActiveAccountIds; All and Selected stay isolated.
     val effectiveAccountScopeFlow = combine(
@@ -257,15 +292,16 @@ internal fun transactionsScreenUiStates(
     val upstream = combine(
         snapshots,
         effectiveAccountScopeFlow,
-        accountsFlow,
+        accountsLoadFlow,
         sortOrders,
         clockZoneFlow
-    ) { snapshot, scope, accounts, sortOrder, zoneId ->
+    ) { snapshot, scope, accountsState, sortOrder, zoneId ->
+        val accounts = accountsState.accounts
         val isMulti = when (val ids = scope.effectiveAccountIds) {
             null -> accounts.size > 1
             else -> ids.size > 1
         }
-        if (snapshot.hasError) {
+        if (snapshot.hasError || accountsState.hasError) {
             PreparedAccountScopeState(
                 isLoading = false,
                 hasError = true,
@@ -277,7 +313,7 @@ internal fun transactionsScreenUiStates(
                 sortOrder = sortOrder,
                 preparedRows = emptyList()
             )
-        } else if (!snapshot.isLoaded || snapshot.accountIds != scope.effectiveAccountIds) {
+        } else if (!snapshot.isLoaded || !accountsState.isLoaded || snapshot.accountIds != scope.effectiveAccountIds) {
             PreparedAccountScopeState(
                 isLoading = true,
                 accountFilter = scope.accountFilter,
@@ -306,7 +342,8 @@ internal fun transactionsScreenUiStates(
                 preparedRows = rows
             )
         }
-    }.catch {
+    }.catch { cause ->
+        if (cause is CancellationException) throw cause
         emit(
             PreparedAccountScopeState(
                 isLoading = false,
@@ -455,15 +492,23 @@ class TransactionsViewModel(
     private val transactionListRepository: TransactionListRepository,
     private val settingsDataStore: SettingsDataStore,
     valuationClock: Flow<Long> = valuationClockFlow(),
-    zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() }
+    zoneIdProvider: () -> ZoneId = { ZoneId.systemDefault() },
+    maxRetries: Int = 2,
+    retryBaseDelayMillis: Long = 300L
 ) : ViewModel() {
 
-    private val accountsFlow = stockDao.getAllAccountsFlow()
-        .shareIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            replay = 1
-        )
+    private val accountsRetryGeneration = MutableStateFlow(0L)
+
+    private val accountsLoadStateFlow: StateFlow<AccountsLoadState> = observeAccountsLoadState(
+        stockDao = stockDao,
+        retryGeneration = accountsRetryGeneration,
+        maxRetries = maxRetries,
+        retryBaseDelayMillis = retryBaseDelayMillis
+    ).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = AccountsLoadState()
+    )
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -474,12 +519,13 @@ class TransactionsViewModel(
     init {
         viewModelScope.launch {
             combine(
-                accountsFlow,
+                accountsLoadStateFlow,
                 settingsDataStore.transactionsAccountFilterPreferenceFlow
-            ) { accountList, pref ->
-                accountList to pref
-            }.collect { (accountList, pref) ->
-                val validIds = accountList.mapTo(mutableSetOf()) { it.id }
+            ) { accountsState, pref ->
+                accountsState to pref
+            }.collect { (accountsState, pref) ->
+                if (!accountsState.isLoaded || accountsState.hasError) return@collect
+                val validIds = accountsState.accounts.mapTo(mutableSetOf()) { it.id }
                 val prunedIds = pref.selectedAccountIds.intersect(validIds)
                 val nextMode = if (
                     pref.mode == TransactionAccountFilterMode.SELECTED &&
@@ -544,6 +590,7 @@ class TransactionsViewModel(
     }
 
     fun retry() {
+        accountsRetryGeneration.update { it + 1L }
         transactionListRepository.retry()
     }
 
@@ -551,7 +598,7 @@ class TransactionsViewModel(
         snapshots = transactionListRepository.multiAccountSnapshot,
         accountFilterPrefs = settingsDataStore.transactionsAccountFilterPreferenceFlow,
         holdingsActiveAccountIds = settingsDataStore.activeAccountIdFlow,
-        accountsFlow = accountsFlow,
+        accountsFlow = accountsLoadStateFlow.map { it.accounts },
         dateRangeFilters = _dateRangeFilter,
         searchQueries = searchQuery,
         groupModes = settingsDataStore.transactionsGroupModeFlow,
@@ -563,7 +610,8 @@ class TransactionsViewModel(
             _expandedGroupIds.update { current ->
                 if (current.isEmpty()) current else current.intersect(validIds)
             }
-        }
+        },
+        accountsLoadFlow = accountsLoadStateFlow
     ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),

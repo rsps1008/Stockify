@@ -1,17 +1,32 @@
 package com.rsps1008.stockify.ui.viewmodel
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import com.rsps1008.stockify.data.Account
 import com.rsps1008.stockify.data.AccountFilter
 import com.rsps1008.stockify.data.MultiAccountTransactionSnapshot
+import com.rsps1008.stockify.data.SettingsDataStore
 import com.rsps1008.stockify.data.Stock
+import com.rsps1008.stockify.data.StockDao
 import com.rsps1008.stockify.data.StockTransaction
 import com.rsps1008.stockify.data.TransactionAccountFilterMode
 import com.rsps1008.stockify.data.TransactionAccountFilterPreference
 import com.rsps1008.stockify.data.TransactionDateFilterMode
 import com.rsps1008.stockify.data.TransactionGroupMode
+import com.rsps1008.stockify.data.TransactionListRepository
 import com.rsps1008.stockify.data.TransactionSortOrder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -20,6 +35,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.lang.reflect.Proxy
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
@@ -418,6 +434,136 @@ class TransactionsFilteringSupportTest {
         } finally {
             job.cancel()
             states.cancel()
+        }
+    }
+
+    @Test
+    fun accountsFlowFailureRetriesExhaustedEmitsErrorWithoutWipingCustomFilterAndRecoversOnRetry() = runBlocking {
+        var accountAttempts = 0
+        var shouldFailAccounts = true
+        val accounts = listOf(Account(id = 1, name = "國泰"), Account(id = 2, name = "富邦"))
+        val tx = StockTransaction(
+            id = 1, stockCode = "2330", market = "TW", accountId = 2,
+            date = dayMillis(2026, 12, 16), recordTime = 1L, type = "買進", expense = 10_000.0
+        )
+
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getAllAccountsFlow" -> kotlinx.coroutines.flow.flow<List<Account>> {
+                    accountAttempts++
+                    if (shouldFailAccounts) throw IllegalStateException("Accounts DB error #$accountAttempts")
+                    emit(accounts)
+                }
+                "getHeldStocks" -> flowOf(listOf(Stock(name = "台積電", code = "2330", market = "TW")))
+                "getAllTransactions" -> flowOf(listOf(tx))
+                "getTransactionsForAccount" -> flowOf(listOf(tx))
+                "getTransactionsForAccounts" -> flowOf(listOf(tx))
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val prefsFlow = MutableStateFlow(emptyPreferences())
+        val dataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = prefsFlow
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                val next = transform(prefsFlow.value)
+                prefsFlow.value = next
+                return next
+            }
+        }
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        val states = Channel<TransactionsUiState>(Channel.UNLIMITED)
+        try {
+            val settings = SettingsDataStore(dataStore)
+            settings.setTransactionsAccountFilter(TransactionAccountFilterMode.SELECTED, setOf(2))
+
+            val retryGen = MutableStateFlow(0L)
+            val accountsLoad = observeAccountsLoadState(
+                stockDao = stockDao,
+                retryGeneration = retryGen,
+                maxRetries = 2,
+                retryBaseDelayMillis = 0L
+            ).stateIn(
+                scope = scope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = AccountsLoadState()
+            )
+
+            // Verify pruning guard: only prune when accountsLoad has no error
+            val pruneJob = scope.launch {
+                kotlinx.coroutines.flow.combine(
+                    accountsLoad,
+                    settings.transactionsAccountFilterPreferenceFlow
+                ) { accState, pref -> accState to pref }
+                    .collect { (accState, pref) ->
+                        if (!accState.isLoaded || accState.hasError) return@collect
+                        val validIds = accState.accounts.mapTo(mutableSetOf()) { it.id }
+                        val pruned = pref.selectedAccountIds.intersect(validIds)
+                        if (pruned != pref.selectedAccountIds) {
+                            settings.setTransactionsAccountFilter(pref.mode, pruned)
+                        }
+                    }
+            }
+
+            val repo = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = settings.activeAccountIdFlow,
+                applicationScope = scope,
+                transactionsAccountFilterPreferenceFlow = settings.transactionsAccountFilterPreferenceFlow,
+                maxRetries = 0,
+                retryBaseDelayMillis = 0L
+            )
+
+            val uiJob = scope.launch {
+                transactionsScreenUiStates(
+                    snapshots = repo.multiAccountSnapshot,
+                    accountFilterPrefs = settings.transactionsAccountFilterPreferenceFlow,
+                    holdingsActiveAccountIds = settings.activeAccountIdFlow,
+                    accountsFlow = flowOf(emptyList()),
+                    dateRangeFilters = MutableStateFlow(DateRangeFilter()),
+                    searchQueries = MutableStateFlow(""),
+                    groupModes = MutableStateFlow(TransactionGroupMode.NONE),
+                    sortOrders = MutableStateFlow(TransactionSortOrder.DATE_DESC),
+                    expandedGroupIds = MutableStateFlow(emptySet()),
+                    valuationClock = MutableStateFlow(dayMillis(2026, 12, 16)),
+                    zoneIdProvider = { taipeiZone },
+                    accountsLoadFlow = accountsLoad
+                ).collect { states.send(it) }
+            }
+
+            suspend fun next(predicate: (TransactionsUiState) -> Boolean): TransactionsUiState = withTimeout(5_000) {
+                var state = states.receive()
+                while (!predicate(state)) state = states.receive()
+                state
+            }
+
+            // Exhausts initial + 2 retries = 3 attempts -> UI shows hasError (not stuck loading)
+            val errorState = next { !it.isLoading && it.hasError }
+            assertEquals(3, accountAttempts)
+            assertTrue(errorState.hasError)
+            // Saved custom account filter MUST NOT be wiped by transient/failed account query
+            val savedPref = settings.transactionsAccountFilterPreferenceFlow.first()
+            assertEquals(TransactionAccountFilterMode.SELECTED, savedPref.mode)
+            assertEquals(setOf(2), savedPref.selectedAccountIds)
+
+            // Manual retry recovers accounts and loads transaction for account 2
+            shouldFailAccounts = false
+            retryGen.value = 1L
+            repo.retry()
+            val recovered = next { !it.isLoading && !it.hasError && it.resultCount == 1 }
+            assertEquals(4, accountAttempts)
+            assertEquals(listOf(Account(id = 1, name = "國泰"), Account(id = 2, name = "富邦")), recovered.accounts)
+            assertEquals(10_000.0, recovered.summary.marketSummaries.single().buyAmount, 0.001)
+
+            pruneJob.cancel()
+            uiJob.cancel()
+        } finally {
+            states.cancel()
+            scope.cancel()
         }
     }
 
