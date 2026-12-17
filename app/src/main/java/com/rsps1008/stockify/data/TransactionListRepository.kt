@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -92,14 +93,15 @@ class TransactionListRepository(
                 if (gen > 0L) {
                     emit(ScopedQueryResult(Unit, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                 }
-                stockDao.getHeldStocks()
-                    .map { ScopedQueryResult(Unit, it, isLoaded = true, hasError = false, retryGeneration = gen) }
-                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                    .catch { cause ->
-                        if (cause is CancellationException) throw cause
-                        emit(ScopedQueryResult(Unit, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
-                    }
-                    .collect { emit(it) }
+                emitAll(
+                    flow { emitAll(stockDao.getHeldStocks()) }
+                        .map { ScopedQueryResult(Unit, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                        .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                        .catch { cause ->
+                            if (cause is CancellationException) throw cause
+                            emit(ScopedQueryResult(Unit, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                        }
+                )
             }
         }
         .stateIn(
@@ -120,19 +122,22 @@ class TransactionListRepository(
                 if (gen > 0L) {
                     emit(ScopedQueryResult(accountId, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                 }
-                val transactions = if (accountId == 0) {
-                    stockDao.getAllTransactions()
-                } else {
-                    stockDao.getTransactionsForAccount(accountId)
-                }
-                transactions
-                    .map { ScopedQueryResult(accountId, it, isLoaded = true, hasError = false, retryGeneration = gen) }
-                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                    .catch { cause ->
-                        if (cause is CancellationException) throw cause
-                        emit(ScopedQueryResult(accountId, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                emitAll(
+                    flow {
+                        val transactions = if (accountId == 0) {
+                            stockDao.getAllTransactions()
+                        } else {
+                            stockDao.getTransactionsForAccount(accountId)
+                        }
+                        emitAll(transactions)
                     }
-                    .collect { emit(it) }
+                        .map { ScopedQueryResult(accountId, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                        .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                        .catch { cause ->
+                            if (cause is CancellationException) throw cause
+                            emit(ScopedQueryResult(accountId, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                        }
+                )
             }
         }
 
@@ -193,20 +198,23 @@ class TransactionListRepository(
                     if (gen > 0L) {
                         emit(ScopedQueryResult(accountIds, emptyList(), isLoaded = false, hasError = false, retryGeneration = gen))
                     }
-                    val transactions = when {
-                        accountIds == null -> stockDao.getAllTransactions()
-                        accountIds.isEmpty() -> flowOf(emptyList())
-                        accountIds.size == 1 -> stockDao.getTransactionsForAccount(accountIds.first())
-                        else -> stockDao.getTransactionsForAccounts(accountIds.sorted())
-                    }
-                    transactions
-                        .map { ScopedQueryResult(accountIds, it, isLoaded = true, hasError = false, retryGeneration = gen) }
-                        .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                        .catch { cause ->
-                            if (cause is CancellationException) throw cause
-                            emit(ScopedQueryResult(accountIds, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                    emitAll(
+                        flow {
+                            val transactions = when {
+                                accountIds == null -> stockDao.getAllTransactions()
+                                accountIds.isEmpty() -> flowOf(emptyList())
+                                accountIds.size == 1 -> stockDao.getTransactionsForAccount(accountIds.first())
+                                else -> stockDao.getTransactionsForAccounts(accountIds.sorted())
+                            }
+                            emitAll(transactions)
                         }
-                        .collect { emit(it) }
+                            .map { ScopedQueryResult(accountIds, it, isLoaded = true, hasError = false, retryGeneration = gen) }
+                            .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                            .catch { cause ->
+                                if (cause is CancellationException) throw cause
+                                emit(ScopedQueryResult(accountIds, emptyList(), isLoaded = true, hasError = true, retryGeneration = gen))
+                            }
+                    )
                 }
             }
 

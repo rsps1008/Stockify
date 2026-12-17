@@ -444,4 +444,113 @@ class DividendInfoViewModelTest {
             httpClient.close()
         }
     }
+
+    @Test
+    fun futureTransactionToggleDuringManualRefreshIsNotSkippedAndScopeErrorClearsAllLoading() = runBlocking {
+        val taipei = ZoneId.of("Asia/Taipei")
+        val dayMillis = LocalDate.of(2026, 12, 17).atStartOfDay(taipei).toInstant().toEpochMilli() + 3_600_000L
+        val futureDateMillis = LocalDate.of(2026, 12, 25).atStartOfDay(taipei).toInstant().toEpochMilli()
+
+        val pastTx = StockTransaction(
+            id = 1, stockCode = "2330", market = StockMarket.TW, accountId = 1,
+            date = dayMillis - 3_600_000L, recordTime = 1L, type = "買進"
+        )
+        val futureTx = StockTransaction(
+            id = 2, stockCode = "2317", market = StockMarket.TW, accountId = 1,
+            date = futureDateMillis, recordTime = 2L, type = "買進"
+        )
+        val stocks = listOf(
+            Stock(name = "台積電", code = "2330", market = StockMarket.TW),
+            Stock(name = "鴻海", code = "2317", market = StockMarket.TW)
+        )
+        val gate = MutableStateFlow(false)
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHeldStocks" -> flowOf(stocks)
+                "getAllTransactions" -> flowOf(listOf(pastTx, futureTx))
+                "getTransactionsForAccount" -> kotlinx.coroutines.flow.flow {
+                    gate.first { it }
+                    emit(listOf(pastTx, futureTx))
+                }
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val stockRepo = object : StockRepository {
+            override fun getHoldings(): Flow<HoldingsUiState> = flowOf(HoldingsUiState())
+            override fun getHoldingInfo(stockCode: String, accountId: Int, market: String): Flow<HoldingInfo?> = flowOf(null)
+            override fun getTransactionsForStock(stockCode: String, accountId: Int, market: String): Flow<List<TransactionUiState>> =
+                flowOf(emptyList())
+        }
+
+        val httpClient = HttpClient(CIO)
+        val fakeDividendRepo = object : YahooDividendRepository(httpClient) {
+            override suspend fun fetchLatestDividends(stockCode: String): YahooDividendSummary {
+                return YahooDividendSummary(DividendResult(2.0, "2026/12/10"), null)
+            }
+        }
+
+        val prefsFlow = MutableStateFlow(emptyPreferences())
+        var failCacheRead = false
+        val dataStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = kotlinx.coroutines.flow.flow {
+                if (failCacheRead) throw IllegalStateException("Cache read failure")
+                prefsFlow.collect { emit(it) }
+            }
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                val next = transform(prefsFlow.value)
+                prefsFlow.value = next
+                return next
+            }
+        }
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val settings = SettingsDataStore(dataStore)
+            settings.setActiveAccountId(1)
+            val txRepo = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = settings.activeAccountIdFlow,
+                applicationScope = scope,
+                maxRetries = 0,
+                retryBaseDelayMillis = 0L
+            )
+            val vm = DividendInfoViewModel(
+                stockRepository = stockRepo,
+                transactionListRepository = txRepo,
+                dividendRepository = fakeDividendRepo,
+                settingsDataStore = settings,
+                currentDateProvider = { "2026/12/17" },
+                valuationClock = MutableStateFlow(dayMillis),
+                zoneIdProvider = { taipei },
+                currentTimeMillisProvider = { dayMillis },
+                scopeOverride = scope
+            )
+
+            // 1. Trigger manual refresh while snapshot is still delayed (includeFutureTransactions = false)
+            vm.refresh()
+            // 2. Toggle includeFutureTransactions = true BEFORE snapshot arrives
+            settings.setIncludeFutureTransactions(true)
+            // 3. Release snapshot -> update must NOT be skipped; "2317" (future tx) must be included!
+            gate.value = true
+            val ready = withTimeout(2_000L) {
+                vm.uiState.first { !it.isLoading && it.items.size == 2 && it.items.all { item -> !item.isLoading } }
+            }
+            assertEquals(setOf("2330", "2317"), ready.items.map { it.stockCode }.toSet())
+
+            // 4. Verify loadAndRefreshScope exception clears BOTH page-level and item-level isLoading
+            failCacheRead = true
+            settings.setIncludeFutureTransactions(false)
+            val errorCleared = withTimeout(2_000L) {
+                vm.uiState.first { !it.isLoading && it.items.isNotEmpty() && it.items.all { item -> !item.isLoading && item.errorMessage != null } }
+            }
+            assertFalse(errorCleared.isLoading)
+            assertTrue(errorCleared.items.all { !it.isLoading && it.errorMessage != null })
+        } finally {
+            scope.cancel()
+            httpClient.close()
+        }
+    }
 }

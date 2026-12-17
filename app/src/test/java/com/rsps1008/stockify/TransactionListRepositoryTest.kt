@@ -283,6 +283,49 @@ class TransactionListRepositoryTest {
         }
     }
 
+    @Test
+    fun synchronousThrowWhenCreatingDaoFlowIsRetriedAndRecovered() = runBlocking {
+        val t1 = StockTransaction(id = 1, stockCode = "2330", accountId = 1, date = 1L, recordTime = 1L, type = "買進")
+        var txCalls = 0
+        var heldCalls = 0
+        val stockDao = Proxy.newProxyInstance(
+            StockDao::class.java.classLoader,
+            arrayOf(StockDao::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getHeldStocks" -> {
+                    heldCalls++
+                    if (heldCalls == 1) throw IllegalStateException("Sync throw on getHeldStocks")
+                    flowOf(emptyList<com.rsps1008.stockify.data.Stock>())
+                }
+                "getAllTransactions" -> flowOf(listOf(t1))
+                "getTransactionsForAccount" -> {
+                    txCalls++
+                    if (txCalls == 1) throw IllegalStateException("Sync throw on getTransactionsForAccount")
+                    flowOf(listOf(t1))
+                }
+                else -> error("Unexpected StockDao method: ${method.name}")
+            }
+        } as StockDao
+
+        val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
+        try {
+            val repository = TransactionListRepository(
+                stockDao = stockDao,
+                activeAccountIdFlow = flowOf(1),
+                applicationScope = scope,
+                maxRetries = 1,
+                retryBaseDelayMillis = 0L
+            )
+            val snap = withTimeout(1_000L) { repository.snapshot.first { it.isLoaded && !it.hasError } }
+            assertEquals(listOf(t1), snap.transactions)
+            assertEquals(2, heldCalls)
+            assertEquals(2, txCalls)
+        } finally {
+            scope.coroutineContext[Job]?.cancel()
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun proxyStockDao(
         allTransactions: Flow<List<StockTransaction>>,

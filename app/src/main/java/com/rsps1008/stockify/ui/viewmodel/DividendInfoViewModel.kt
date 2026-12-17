@@ -197,10 +197,20 @@ class DividendInfoViewModel(
     private val _dividendList = MutableStateFlow<List<DividendItemUiState>>(emptyList())
     val dividendList: StateFlow<List<DividendItemUiState>> = _dividendList.asStateFlow()
 
+    private data class PendingManualRefresh(
+        val generation: Long,
+        val accountId: Int,
+        val includeFutureTransactions: Boolean,
+        val valuationDateMillis: Long,
+        val currentDate: String,
+        val targetRetryGeneration: Long?,
+        val revisionSignature: List<TransactionRevisionKey>? = null
+    )
+
     private var latestAccountId: Int = 0
     private var renderedAccountId: Int? = null
     private var currentGeneration: Long = 0L
-    private var pendingManualRefreshGeneration: Long? = null
+    private var pendingManualRefresh: PendingManualRefresh? = null
     private var refreshJob: Job? = null
     private val yahooRequestSemaphore = Semaphore(permits = 3)
     private val cacheCommitMutex = Mutex()
@@ -258,6 +268,7 @@ class DividendInfoViewModel(
                         revisionSignature = emptyList(),
                         currentDate = dateInfo.dateString,
                         valuationDateMillis = dateInfo.valuationDateMillis,
+                        retryGeneration = snapshot.retryGeneration,
                         isWaitingForSnapshot = true
                     )
                     snapshot.hasError -> DividendRefreshScope(
@@ -267,6 +278,7 @@ class DividendInfoViewModel(
                         revisionSignature = emptyList(),
                         currentDate = dateInfo.dateString,
                         valuationDateMillis = dateInfo.valuationDateMillis,
+                        retryGeneration = snapshot.retryGeneration,
                         hasSnapshotError = true
                     )
                     else -> {
@@ -289,7 +301,8 @@ class DividendInfoViewModel(
                             includeFutureTransactions = includeFutureTransactions,
                             revisionSignature = revisionSignature,
                             currentDate = dateInfo.dateString,
-                            valuationDateMillis = dateInfo.valuationDateMillis
+                            valuationDateMillis = dateInfo.valuationDateMillis,
+                            retryGeneration = snapshot.retryGeneration
                         )
                     }
                 }
@@ -299,27 +312,37 @@ class DividendInfoViewModel(
                     val accountChanged = latestAccountId != scope.accountId
                     latestAccountId = scope.accountId
 
-                    val manualGen = pendingManualRefreshGeneration
-                    if (!accountChanged &&
-                        manualGen != null &&
-                        manualGen == currentGeneration &&
-                        !scope.isWaitingForSnapshot &&
-                        !scope.hasSnapshotError
-                    ) {
-                        // refresh() initiated retry() for this exact account & generation and is
-                        // handling the Yahoo force-fetch itself; do not cancel it.
-                        pendingManualRefreshGeneration = null
+                    val pending = pendingManualRefresh
+                    val matchesPendingSettings = pending != null &&
+                        !accountChanged &&
+                        pending.generation == currentGeneration &&
+                        pending.accountId == scope.accountId &&
+                        pending.includeFutureTransactions == scope.includeFutureTransactions &&
+                        pending.valuationDateMillis == scope.valuationDateMillis &&
+                        pending.currentDate == scope.currentDate
+                    if (matchesPendingSettings && scope.isWaitingForSnapshot) {
                         return@collect
                     }
-                    if (!accountChanged &&
-                        manualGen != null &&
-                        manualGen == currentGeneration &&
-                        scope.isWaitingForSnapshot
+                    if (matchesPendingSettings &&
+                        scope.hasSnapshotError &&
+                        pending.targetRetryGeneration != null &&
+                        scope.retryGeneration < pending.targetRetryGeneration
                     ) {
+                        return@collect
+                    }
+                    if (matchesPendingSettings &&
+                        !scope.isWaitingForSnapshot &&
+                        !scope.hasSnapshotError &&
+                        (pending.targetRetryGeneration == null || scope.retryGeneration >= pending.targetRetryGeneration) &&
+                        (pending.revisionSignature == null || pending.revisionSignature == scope.revisionSignature)
+                    ) {
+                        // refresh() initiated retry()/snapshot wait for this exact account, settings,
+                        // date, and transaction revision; consume and avoid cancelling refreshJob.
+                        pendingManualRefresh = null
                         return@collect
                     }
 
-                    pendingManualRefreshGeneration = null
+                    pendingManualRefresh = null
                     refreshJob?.cancel()
 
                     if (scope.isWaitingForSnapshot) {
@@ -480,10 +503,16 @@ class DividendInfoViewModel(
             throw e
         } catch (e: Exception) {
             if (generation != currentGeneration || accountId != latestAccountId) return
-            updateItems { list ->
-                if (generation != currentGeneration || accountId != latestAccountId) return@updateItems list
-                list.map { it.copy(isLoading = false, errorMessage = it.errorMessage ?: e.message) }
-            }
+            val current = _uiState.value
+            setUiState(
+                current.copy(
+                    items = current.items.map {
+                        it.copy(isLoading = false, errorMessage = it.errorMessage ?: e.message ?: "載入失敗")
+                    },
+                    isLoading = false,
+                    hasError = current.items.isEmpty() || current.hasError
+                )
+            )
         }
     }
 
@@ -588,7 +617,7 @@ class DividendInfoViewModel(
     fun refresh() {
         refreshJob?.cancel()
         val generation = ++currentGeneration
-        pendingManualRefreshGeneration = null
+        pendingManualRefresh = null
 
         refreshJob = activeScope.launch {
             val accountId = try {
@@ -632,13 +661,27 @@ class DividendInfoViewModel(
 
             val currentSnapshot = transactionListRepository.snapshot.value
             val snapshot = if (currentSnapshot.hasError) {
-                pendingManualRefreshGeneration = generation
                 val targetRetryGen = transactionListRepository.retry()
+                pendingManualRefresh = PendingManualRefresh(
+                    generation = generation,
+                    accountId = accountId,
+                    includeFutureTransactions = includeFutureTransactions,
+                    valuationDateMillis = valuationDateMillis,
+                    currentDate = today,
+                    targetRetryGeneration = targetRetryGen
+                )
                 transactionListRepository.snapshot.first {
                     it.retryGeneration >= targetRetryGen && it.isLoaded && it.accountId == accountId
                 }
             } else if (!currentSnapshot.isLoaded || currentSnapshot.accountId != accountId) {
-                pendingManualRefreshGeneration = generation
+                pendingManualRefresh = PendingManualRefresh(
+                    generation = generation,
+                    accountId = accountId,
+                    includeFutureTransactions = includeFutureTransactions,
+                    valuationDateMillis = valuationDateMillis,
+                    currentDate = today,
+                    targetRetryGeneration = null
+                )
                 transactionListRepository.snapshot.first { it.isLoaded && it.accountId == accountId }
             } else {
                 currentSnapshot
@@ -655,6 +698,7 @@ class DividendInfoViewModel(
             if (currentActiveAccount != accountId || generation != currentGeneration) return@launch
 
             if (snapshot.hasError) {
+                pendingManualRefresh = null
                 renderedAccountId = null
                 setUiState(DividendInfoUiState(items = emptyList(), isLoading = false, hasError = true))
                 return@launch
@@ -666,6 +710,12 @@ class DividendInfoViewModel(
                 valuationDateMillis = valuationDateMillis,
                 includeFutureTransactions = includeFutureTransactions
             )
+            val taiwanStockKeys = stocks.map { stockCacheKey(StockMarket.TW, it.stockCode) }.toSet()
+            val revisionSignature = buildTransactionRevisionSignature(snapshot.transactions, taiwanStockKeys)
+            pendingManualRefresh = pendingManualRefresh?.takeIf { it.generation == generation }?.copy(
+                revisionSignature = revisionSignature
+            )
+
             val previousRenderedAccount = renderedAccountId
             renderedAccountId = accountId
 
@@ -758,6 +808,7 @@ class DividendInfoViewModel(
         val revisionSignature: List<TransactionRevisionKey>,
         val currentDate: String,
         val valuationDateMillis: Long,
+        val retryGeneration: Long = 0L,
         val isWaitingForSnapshot: Boolean = false,
         val hasSnapshotError: Boolean = false
     )

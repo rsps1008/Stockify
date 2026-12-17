@@ -268,7 +268,7 @@ class TransactionsScreenInstrumentedTest {
                 market = if (id == 300) "US" else "TW",
                 accountId = 1,
                 date = 1_780_272_000_000L,
-                recordTime = id.toLong(),
+                recordTime = (301 - id).toLong(),
                 type = if (id == 300) "配息" else "買進",
                 buyShares = id.toDouble(),
                 buyPrice = 100.0

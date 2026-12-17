@@ -452,10 +452,16 @@ class TransactionsFilteringSupportTest {
             arrayOf(StockDao::class.java)
         ) { _, method, _ ->
             when (method.name) {
-                "getAllAccountsFlow" -> kotlinx.coroutines.flow.flow<List<Account>> {
+                "getAllAccountsFlow" -> {
                     accountAttempts++
-                    if (shouldFailAccounts) throw IllegalStateException("Accounts DB error #$accountAttempts")
-                    emit(accounts)
+                    if (shouldFailAccounts) {
+                        if (accountAttempts == 1) throw IllegalStateException("Sync throw on getAllAccountsFlow")
+                        kotlinx.coroutines.flow.flow<List<Account>> {
+                            throw IllegalStateException("Accounts DB error #$accountAttempts")
+                        }
+                    } else {
+                        flowOf(accounts)
+                    }
                 }
                 "getHeldStocks" -> flowOf(listOf(Stock(name = "台積電", code = "2330", market = "TW")))
                 "getAllTransactions" -> flowOf(listOf(tx))

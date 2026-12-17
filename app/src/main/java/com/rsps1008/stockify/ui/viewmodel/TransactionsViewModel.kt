@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -236,14 +237,15 @@ internal fun observeAccountsLoadState(
             if (gen > 0L) {
                 emit(AccountsLoadState(isLoaded = false, hasError = false))
             }
-            stockDao.getAllAccountsFlow()
-                .map { AccountsLoadState(accounts = it, isLoaded = true, hasError = false) }
-                .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
-                .catch { cause ->
-                    if (cause is CancellationException) throw cause
-                    emit(AccountsLoadState(accounts = emptyList(), isLoaded = true, hasError = true))
-                }
-                .collect { emit(it) }
+            emitAll(
+                flow { emitAll(stockDao.getAllAccountsFlow()) }
+                    .map { AccountsLoadState(accounts = it, isLoaded = true, hasError = false) }
+                    .retryWithBoundedBackoff(maxRetries, retryBaseDelayMillis)
+                    .catch { cause ->
+                        if (cause is CancellationException) throw cause
+                        emit(AccountsLoadState(accounts = emptyList(), isLoaded = true, hasError = true))
+                    }
+            )
         }
     }
 
