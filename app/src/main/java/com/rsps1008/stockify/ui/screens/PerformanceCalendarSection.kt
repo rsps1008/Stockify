@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.rsps1008.stockify.data.DailyPerformance
 import com.rsps1008.stockify.data.HomeDisplayMode
 import com.rsps1008.stockify.data.PerformanceCalendarCalculationSupport
+import com.rsps1008.stockify.data.formatHomeAmount
 import com.rsps1008.stockify.ui.theme.StockifyAppTheme
 import com.rsps1008.stockify.ui.viewmodel.PersonalHistoryPoint
 import java.time.LocalDate
@@ -94,7 +95,7 @@ fun PerformanceCalendarSection(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = signedAmount(monthData.profitLoss),
+                    text = signedAmount(monthData.profitLoss, displayMode),
                     style = MaterialTheme.typography.titleMedium,
                     color = performanceColor(monthData.profitLoss, gainColor, lossColor),
                     fontWeight = FontWeight.Bold
@@ -119,6 +120,7 @@ fun PerformanceCalendarSection(
             month = displayedMonth,
             performances = monthData.dailyItems.associateBy { it.date },
             selectedDate = selectedDate,
+            displayMode = displayMode,
             gainColor = gainColor,
             lossColor = lossColor,
             onDateSelected = { date -> selectedDate = date }
@@ -136,7 +138,7 @@ fun PerformanceCalendarSection(
         selectedDate?.let { date ->
             monthData.dailyItems.firstOrNull { it.date == date }?.let { item ->
                 Text(
-                    text = "${date.replace('-', '/')}　$currency ${signedAmount(item.profitLoss)}　${signedPercent(item.returnPercentage)}",
+                    text = "${date.replace('-', '/')}　$currency ${signedAmount(item.profitLoss, displayMode)}　${signedPercent(item.returnPercentage)}",
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.bodySmall,
@@ -152,6 +154,7 @@ private fun CalendarGrid(
     month: YearMonth,
     performances: Map<String, DailyPerformance>,
     selectedDate: String?,
+    displayMode: String,
     gainColor: Color,
     lossColor: Color,
     onDateSelected: (String) -> Unit
@@ -173,6 +176,7 @@ private fun CalendarGrid(
                     date = day,
                     performance = performances[day.toString()],
                     isSelected = selectedDate == day.toString(),
+                    displayMode = displayMode,
                     gainColor = gainColor,
                     lossColor = lossColor,
                     onClick = { onDateSelected(day.toString()) },
@@ -189,6 +193,7 @@ private fun CalendarCell(
     date: LocalDate,
     performance: DailyPerformance?,
     isSelected: Boolean,
+    displayMode: String,
     gainColor: Color,
     lossColor: Color,
     onClick: () -> Unit,
@@ -221,7 +226,7 @@ private fun CalendarCell(
         performance?.let {
             Spacer(Modifier.height(1.dp))
             Text(
-                text = signedCompactAmount(it.profitLoss),
+                text = signedCompactAmount(it.profitLoss, displayMode),
                 fontSize = 10.sp,
                 lineHeight = 11.sp,
                 color = color,
@@ -294,14 +299,27 @@ private fun performanceColor(value: Double, gainColor: Color, lossColor: Color):
 
 private fun signedPercent(value: Double): String = String.format(Locale.US, "%+.2f%%", value)
 
-private fun signedAmount(value: Double): String = String.format(Locale.US, "%+,.0f", value)
+private fun signedAmount(value: Double, displayMode: String): String {
+    val threshold = if (HomeDisplayMode.normalize(displayMode) == HomeDisplayMode.US) 0.005 else 0.5
+    if (!value.isFinite() || abs(value) < threshold) {
+        return formatHomeAmount(0.0, displayMode)
+    }
+    val formatted = formatHomeAmount(abs(value), displayMode)
+    return if (value > 0.0) "+$formatted" else "-$formatted"
+}
 
-private fun signedCompactAmount(value: Double): String {
+private fun signedCompactAmount(value: Double, displayMode: String): String {
+    val isUs = HomeDisplayMode.normalize(displayMode) == HomeDisplayMode.US
+    val threshold = if (isUs) 0.005 else 0.5
+    if (!value.isFinite() || abs(value) < threshold) {
+        return if (isUs) "0.00" else "0"
+    }
     val absolute = abs(value)
     val display = when {
         absolute >= 1_000_000 -> String.format(Locale.US, "%.1fM", absolute / 1_000_000)
         absolute >= 10_000 -> String.format(Locale.US, "%.1fK", absolute / 1_000)
+        isUs && absolute < 100.0 -> String.format(Locale.US, "%.2f", absolute)
         else -> String.format(Locale.US, "%,.0f", absolute)
     }
-    return if (value > 0.0) "+$display" else if (value < 0.0) "-$display" else display
+    return if (value > 0.0) "+$display" else "-$display"
 }

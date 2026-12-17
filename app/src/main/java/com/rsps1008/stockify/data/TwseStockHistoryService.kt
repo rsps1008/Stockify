@@ -14,16 +14,21 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import java.util.Calendar
+import kotlinx.serialization.json.longOrNull
 import java.time.Clock
 import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.YearMonth
 import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
+import java.util.Collections
 import java.util.Locale
 
 @kotlinx.serialization.Serializable
@@ -83,6 +88,18 @@ internal fun mergeHistoryPointsPreferLatest(
     .values
     .sortedBy { it.date }
 
+internal fun isUsHistorySeriesMissingOrStale(
+    points: List<StockHistoryPoint>,
+    latestChartDateStr: String,
+    maxTradingGapDays: Long = 4L
+): Boolean {
+    if (points.isEmpty()) return true
+    val latestPointDate = points.maxOfOrNull { it.date } ?: return true
+    val pointDate = runCatching { LocalDate.parse(latestPointDate) }.getOrNull() ?: return true
+    val expectedDate = runCatching { LocalDate.parse(latestChartDateStr) }.getOrNull() ?: return false
+    return ChronoUnit.DAYS.between(pointDate, expectedDate) > maxTradingGapDays
+}
+
 internal class StockHistoryCache {
     private val lock = Any()
     private val values = mutableMapOf<String, List<StockHistoryPoint>>()
@@ -116,7 +133,8 @@ internal class StockHistoryCache {
 class TwseStockHistoryService(
     private val client: HttpClient,
     private val stockDao: StockDao,
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val preferredUsSourceProvider: suspend () -> String = { "Nasdaq" }
 ) {
 
     private fun historyCacheKey(market: String, stockCode: String, month: String): String =
@@ -124,13 +142,17 @@ class TwseStockHistoryService(
 
     companion object {
         private const val TAG = "TwseStockHistoryService"
+        private const val MAX_STALE_TRADING_GAP_DAYS = 4L
+        private val US_ZONE_ID: ZoneId = ZoneId.of("America/New_York")
     }
 
     // Cache structure: Map of "MARKET:stockCode_YYYYMM" to List<StockHistoryPoint>
     private val cache = StockHistoryCache()
+    private val attemptedTruncatedUsMonthRepairs = Collections.synchronizedSet(mutableSetOf<String>())
 
     fun clearCache() {
         cache.clear()
+        attemptedTruncatedUsMonthRepairs.clear()
     }
 
     suspend fun getCachedHistory(
@@ -330,6 +352,37 @@ class TwseStockHistoryService(
         mergeHistoryPointsPreferLatest(resultPoints)
     }
 
+    private fun isTruncatedStartOfMonth(
+        monthStr: String,
+        latestChartMonthStr: String,
+        points: List<StockHistoryPoint>
+    ): Boolean {
+        if (monthStr == latestChartMonthStr || points.isEmpty()) return false
+        val earliestDate = points.minOfOrNull { it.date } ?: return false
+        val dayOfMonth = earliestDate.takeIf { it.length >= 10 }?.substring(8, 10)?.toIntOrNull() ?: return false
+        return dayOfMonth > 7
+    }
+
+    private fun shouldRepairTruncatedUsMonth(
+        cacheKey: String,
+        monthStr: String,
+        latestChartMonthStr: String,
+        points: List<StockHistoryPoint>
+    ): Boolean {
+        if (!isTruncatedStartOfMonth(monthStr, latestChartMonthStr, points)) return false
+        return attemptedTruncatedUsMonthRepairs.add(cacheKey)
+    }
+
+    private fun normalizeUsHistorySource(source: String): String {
+        return when (source.trim().uppercase(Locale.ROOT)) {
+            "YAHOO" -> "Yahoo"
+            else -> "Nasdaq"
+        }
+    }
+
+    private fun toYahooUsSymbol(stockCode: String): String =
+        stockCode.trim().uppercase(Locale.ROOT).replace('.', '-')
+
     private suspend fun fetchUsHistory(
         stockCode: String,
         rangeMonths: Int,
@@ -350,14 +403,15 @@ class TwseStockHistoryService(
             val cacheKey = historyCacheKey(market, stockCode, monthStr)
             val cached = cache.get(cacheKey)
             if (cached != null) {
-                resultPoints.addAll(cached.filterForChart(latestChartDateStr))
+                val filteredCached = cached.filterForChart(latestChartDateStr)
+                resultPoints.addAll(filteredCached)
                 if (shouldUseHistoryMonthWithoutRefresh(
                         month = monthStr,
                         latestChartMonth = latestChartMonthStr,
                         latestChartDate = latestChartDateStr,
                         points = cached,
                         forceRefreshCurrentMonth = forceRefreshCurrentMonth
-                    )
+                    ) && !shouldRepairTruncatedUsMonth(cacheKey, monthStr, latestChartMonthStr, filteredCached)
                 ) {
                     continue
                 }
@@ -378,7 +432,7 @@ class TwseStockHistoryService(
                         latestChartDateStr,
                         localPoints,
                         forceRefreshCurrentMonth
-                    )
+                    ) && !shouldRepairTruncatedUsMonth(cacheKey, monthStr, latestChartMonthStr, localPoints)
                 ) {
                     cache.putIfCurrent(cacheKey, localPoints, cacheGeneration)
                     continue
@@ -390,32 +444,90 @@ class TwseStockHistoryService(
         // US uses a single API call for missing chart months.
         if (missingMonths.isNotEmpty()) {
             onProgress(1, 1) // US uses a single API call for the whole range
-            
+
             // Get stock type to determine asset class
             val stock = stockDao.getStockByCode(stockCode, market)
             val stockType = stock?.stockType ?: ""
             val assetClass = if (stockType.equals("ETF", ignoreCase = true)) "etf" else "stocks"
 
-            // Compute date range
-            val calendar = Calendar.getInstance(java.util.TimeZone.getTimeZone("America/New_York")).apply {
-                timeInMillis = clock.millis()
-            }
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
-                timeZone = java.util.TimeZone.getTimeZone("America/New_York")
-            }
+            // Start from the 1st day of the earliest target month so cached months are complete.
+            val earliestTargetMonth = targetMonths.first()
+            val fromDate = "${earliestTargetMonth.substring(0, 4)}-${earliestTargetMonth.substring(4, 6)}-01"
             val toDate = latestChartDateStr
-            calendar.add(Calendar.MONTH, -rangeMonths)
-            val fromDate = sdf.format(calendar.time)
+            val preferredSource = normalizeUsHistorySource(
+                runCatching { preferredUsSourceProvider() }.getOrDefault("Nasdaq")
+            )
 
-            safeLogD("fetchUsHistory starting for $stockCode, rangeMonths=$rangeMonths, stockType=$stockType, assetClass=$assetClass, fromDate=$fromDate, toDate=$toDate")
+            safeLogD("fetchUsHistory starting for $stockCode, rangeMonths=$rangeMonths, stockType=$stockType, assetClass=$assetClass, preferredSource=$preferredSource, fromDate=$fromDate, toDate=$toDate")
 
+            val points = fetchUsHistoryWithSingleFallback(
+                stockCode = stockCode,
+                stock = stock,
+                assetClass = assetClass,
+                fromDate = fromDate,
+                toDate = toDate,
+                latestChartDateStr = latestChartDateStr,
+                preferredSource = preferredSource
+            )
+
+            if (points.isNotEmpty()) {
+                // Save to database
+                val dbEntities = points.map { StockHistoryPrice(stockCode, it.date, it.price, market) }
+                stockDao.insertHistoryPrices(dbEntities)
+                safeLogD("Saved ${dbEntities.size} US history price points to SQLite database for $stockCode")
+
+                val mergedAll = mergeHistoryPointsPreferLatest(resultPoints + points)
+                    .filterForChart(latestChartDateStr)
+                // Update memory cache
+                val groupedByMonth = mergedAll.groupBy { it.date.replace("-", "").substring(0, 6) }
+                for ((mStr, mPoints) in groupedByMonth) {
+                    if (shouldUseHistoryMonthWithoutRefresh(
+                            mStr,
+                            latestChartMonthStr,
+                            latestChartDateStr,
+                            mPoints
+                        )
+                    ) {
+                        cache.putIfCurrent(
+                            historyCacheKey(market, stockCode, mStr),
+                            mPoints,
+                            cacheGeneration
+                        )
+                    }
+                }
+
+                // Preserve target month range from merged cache and newly fetched points
+                val targetMonthSet = targetMonths.toSet()
+                resultPoints.clear()
+                resultPoints.addAll(
+                    mergedAll.filter { point ->
+                        point.date.replace("-", "").take(6) in targetMonthSet
+                    }
+                )
+            }
+        }
+
+        // Return sorted chronologically by date
+        mergeHistoryPointsPreferLatest(resultPoints)
+    }
+
+    private suspend fun fetchUsHistoryWithSingleFallback(
+        stockCode: String,
+        stock: Stock?,
+        assetClass: String,
+        fromDate: String,
+        toDate: String,
+        latestChartDateStr: String,
+        preferredSource: String
+    ): List<StockHistoryPoint> {
+        suspend fun fetchNasdaq(): List<StockHistoryPoint> {
             var body = fetchNasdaqBody(stockCode, assetClass, fromDate, toDate)
             var points = body?.let { parseNasdaqResponse(it).filterForChart(latestChartDateStr) } ?: emptyList()
 
-            safeLogD("fetchUsHistory parsed ${points.size} points for $stockCode under assetClass $assetClass")
+            safeLogD("fetchUsHistory parsed ${points.size} Nasdaq points for $stockCode under assetClass $assetClass")
 
-            // Double-sided asset class fallback
-            if (points.isEmpty()) {
+            // Double-sided asset class fallback when Nasdaq responded but returned no rows for the initial assetClass
+            if (body != null && points.isEmpty()) {
                 val fallbackAssetClass = if (assetClass == "stocks") "etf" else "stocks"
                 safeLogD("Nasdaq history empty for $stockCode with $assetClass, trying fallback with $fallbackAssetClass")
                 body = fetchNasdaqBody(stockCode, fallbackAssetClass, fromDate, toDate)
@@ -433,45 +545,31 @@ class TwseStockHistoryService(
                     }
                 }
             }
-
-            if (points.isNotEmpty()) {
-                // Save to database
-                val dbEntities = points.map { StockHistoryPrice(stockCode, it.date, it.price, market) }
-                stockDao.insertHistoryPrices(dbEntities)
-                safeLogD("Saved ${dbEntities.size} US history price points to SQLite database for $stockCode")
-
-                // Update memory cache
-                val groupedByMonth = points.groupBy { it.date.replace("-", "").substring(0, 6) }
-                for ((mStr, mPoints) in groupedByMonth) {
-                    if (shouldUseHistoryMonthWithoutRefresh(
-                            mStr,
-                            latestChartMonthStr,
-                            latestChartDateStr,
-                            mPoints
-                        )
-                    ) {
-                        cache.putIfCurrent(
-                            historyCacheKey(market, stockCode, mStr),
-                            mPoints,
-                            cacheGeneration
-                        )
-                    }
-                }
-
-                // Rebuild resultPoints from cache
-                resultPoints.clear()
-                for (monthStr in targetMonths) {
-                    val cacheKey = "${monthStr.substring(0, 6)}"
-                    val cached = groupedByMonth[cacheKey]
-                        ?: cache.get(historyCacheKey(market, stockCode, cacheKey))
-                        ?: emptyList()
-                    resultPoints.addAll(cached.filterForChart(latestChartDateStr))
-                }
-            }
+            return points
         }
 
-        // Return sorted chronologically by date
-        mergeHistoryPointsPreferLatest(resultPoints)
+        suspend fun fetchYahoo(): List<StockHistoryPoint> {
+            val body = fetchYahooHistoryBody(stockCode, fromDate, toDate) ?: return emptyList()
+            val points = parseYahooHistoryResponse(body).filterForChart(latestChartDateStr)
+            safeLogD("fetchUsHistory parsed ${points.size} Yahoo points for $stockCode")
+            return points
+        }
+
+        val primaryPoints = if (preferredSource == "Yahoo") fetchYahoo() else fetchNasdaq()
+        if (!isUsHistorySeriesMissingOrStale(primaryPoints, latestChartDateStr, MAX_STALE_TRADING_GAP_DAYS)) {
+            return primaryPoints
+        }
+
+        safeLogD(
+            "Primary US history source ($preferredSource) returned ${primaryPoints.size} points " +
+                "(latest=${primaryPoints.maxOfOrNull { it.date } ?: "none"}, expected=$latestChartDateStr); trying single fallback"
+        )
+        val fallbackPoints = if (preferredSource == "Yahoo") fetchNasdaq() else fetchYahoo()
+        return if (fallbackPoints.isEmpty()) {
+            primaryPoints
+        } else {
+            mergeHistoryPointsPreferLatest(primaryPoints + fallbackPoints)
+        }
     }
 
     private suspend fun fetchNasdaqBody(
@@ -484,14 +582,83 @@ class TwseStockHistoryService(
         safeLogD("Requesting Nasdaq historical API: $url")
         return retryOnTransientNetworkFailure(TAG, stockCode) {
             val res = client.get(url) {
-                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 header("Referer", "https://www.nasdaq.com/")
                 header("Origin", "https://www.nasdaq.com")
                 header("Accept", "application/json, text/plain, */*")
                 header("Accept-Language", "en-US,en;q=0.9")
+                header("Sec-Fetch-Site", "same-site")
+                header("Sec-Fetch-Mode", "cors")
+                header("Sec-Fetch-Dest", "empty")
+                header("Cache-Control", "no-cache")
+                header("Pragma", "no-cache")
             }.bodyAsText()
             safeLogD("Nasdaq response received for $stockCode ($assetClass), length=${res.length}")
             res
+        }
+    }
+
+    private suspend fun fetchYahooHistoryBody(
+        stockCode: String,
+        fromDate: String,
+        toDate: String
+    ): String? {
+        val yahooSymbol = toYahooUsSymbol(stockCode)
+        val fromEpoch = runCatching {
+            LocalDate.parse(fromDate).atStartOfDay(US_ZONE_ID).toEpochSecond()
+        }.getOrNull() ?: return null
+        val toEpoch = runCatching {
+            LocalDate.parse(toDate).plusDays(1).atStartOfDay(US_ZONE_ID).toEpochSecond()
+        }.getOrNull() ?: return null
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$yahooSymbol?interval=1d&period1=$fromEpoch&period2=$toEpoch&includePrePost=false"
+        safeLogD("Requesting Yahoo US historical API: $url")
+        return retryOnTransientNetworkFailure(TAG, stockCode) {
+            val res = client.get(url) {
+                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                header("Accept", "application/json, text/plain, */*")
+            }.bodyAsText()
+            safeLogD("Yahoo history response received for $stockCode, length=${res.length}")
+            res
+        }
+    }
+
+    private fun parseYahooHistoryResponse(jsonText: String): List<StockHistoryPoint> {
+        if (jsonText.isBlank()) return emptyList()
+        return try {
+            val root = (Json.parseToJsonElement(jsonText) as? JsonObject) ?: return emptyList()
+            val chart = root["chart"] as? JsonObject ?: return emptyList()
+            val results = chart["result"] as? JsonArray ?: return emptyList()
+            val result = results.firstOrNull() as? JsonObject ?: return emptyList()
+            val meta = result["meta"] as? JsonObject
+            val exchangeTimezone = (meta?.get("exchangeTimezoneName") as? JsonPrimitive)?.contentOrNull
+            val zoneId = exchangeTimezone
+                ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                ?: US_ZONE_ID
+            val timestamps = result["timestamp"] as? JsonArray ?: return emptyList()
+            val indicators = result["indicators"] as? JsonObject ?: return emptyList()
+            val quotes = indicators["quote"] as? JsonArray ?: return emptyList()
+            val quote = quotes.firstOrNull() as? JsonObject ?: return emptyList()
+            val closes = quote["close"] as? JsonArray ?: return emptyList()
+
+            val points = mutableListOf<StockHistoryPoint>()
+            val count = minOf(timestamps.size, closes.size)
+            for (index in 0 until count) {
+                val epochSeconds = (timestamps[index] as? JsonPrimitive)?.longOrNull ?: continue
+                val closePrimitive = closes[index] as? JsonPrimitive ?: continue
+                val price = (closePrimitive.doubleOrNull
+                    ?: closePrimitive.contentOrNull?.replace(",", "")?.trim()?.toDoubleOrNull())
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: continue
+                val date = Instant.ofEpochSecond(epochSeconds)
+                    .atZone(zoneId)
+                    .toLocalDate()
+                    .toString()
+                points.add(StockHistoryPoint(date, price))
+            }
+            mergeHistoryPointsPreferLatest(points)
+        } catch (e: Exception) {
+            safeLogE("Error parsing Yahoo history response", e)
+            emptyList()
         }
     }
 

@@ -118,7 +118,7 @@ class RealtimeStockDataService(
     private val twseFetcher = TwseStockInfoFetcher()
     private val yahooFetcher = YahooStockInfoFetcher()
     private val usYahooFetcher = UsYahooStockInfoFetcher()
-    private val usNasdaqFetcher = NasdaqStockInfoFetcher()
+    private val usNasdaqFetcher = NasdaqStockInfoFetcher(applicationContext)
     private val preferredStockDataSource = MutableStateFlow("TWSE")
     private val preferredUsStockDataSource = MutableStateFlow("Nasdaq")
 

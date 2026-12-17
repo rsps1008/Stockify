@@ -163,4 +163,221 @@ class TwseStockHistoryServiceTest {
             )
         }
     }
+
+    @Test
+    fun fetchUsHistoryFallsBackToYahooWhenNasdaqFailsAndSkipsNullCloses() = runBlocking {
+        val requestedHosts = mutableListOf<String>()
+        val requestedPaths = mutableListOf<String>()
+        val client = HttpClient(object : HttpClientEngineBase("us-history-yahoo-fallback-test") {
+            override val config = HttpClientEngineConfig()
+
+            @OptIn(io.ktor.utils.io.InternalAPI::class)
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                requestedHosts += data.url.host
+                requestedPaths += data.url.encodedPath
+                val body = if (data.url.host == "api.nasdaq.com") {
+                    ""
+                } else {
+                    // 2026-12-15 14:30Z (09:30 EST), 2026-12-16 14:30Z, 2026-12-17 14:30Z, 2026-12-18 14:30Z (future/intraday)
+                    """
+                    {
+                      "chart": {
+                        "result": [
+                          {
+                            "meta": {"exchangeTimezoneName": "America/New_York"},
+                            "timestamp": [1797345000, 1797431400, 1797517800, 1797604200],
+                            "indicators": {
+                              "quote": [
+                                {
+                                  "close": [119.22, null, 134.10, 999.99]
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                }
+                return HttpResponseData(
+                    statusCode = if (data.url.host == "api.nasdaq.com") HttpStatusCode.GatewayTimeout else HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = callContext()
+                )
+            }
+        })
+        // 2026-12-17 16:00Z = 11:00 EST (before US market close -> latest expected date is 2026-12-16, or 12-17 excluded)
+        // Use 2026-12-17 22:00Z = 17:00 EST (after US market close -> latest expected date is 2026-12-17, 12-18 excluded)
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-17T22:00:00Z"), ZoneOffset.UTC)
+        client.use {
+            val service = TwseStockHistoryService(it, mockDao, fixedClock)
+            val points = service.fetchHistory("BRK.B", 1, "US") { _, _ -> }
+            assertTrue(requestedHosts.contains("api.nasdaq.com"))
+            assertTrue(requestedHosts.contains("query1.finance.yahoo.com"))
+            assertTrue(requestedPaths.any { path -> path.endsWith("/BRK-B") })
+            assertEquals(
+                listOf(
+                    StockHistoryPoint("2026-12-15", 119.22),
+                    StockHistoryPoint("2026-12-17", 134.10)
+                ),
+                points
+            )
+        }
+    }
+
+    @Test
+    fun fetchUsHistoryFallsBackToYahooWhenNasdaqReturnsStaleData() = runBlocking {
+        val requestedHosts = mutableListOf<String>()
+        val client = HttpClient(object : HttpClientEngineBase("us-history-stale-fallback-test") {
+            override val config = HttpClientEngineConfig()
+
+            @OptIn(io.ktor.utils.io.InternalAPI::class)
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                requestedHosts += data.url.host
+                val body = if (data.url.host == "api.nasdaq.com") {
+                    """
+                    {
+                      "data": {
+                        "tradesTable": {
+                          "rows": [
+                            {"date": "12/03/2026", "close": "$150.57"}
+                          ]
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                } else {
+                    """
+                    {
+                      "chart": {
+                        "result": [
+                          {
+                            "meta": {"exchangeTimezoneName": "America/New_York"},
+                            "timestamp": [1796308200, 1797431400],
+                            "indicators": {
+                              "quote": [
+                                {
+                                  "close": [150.57, 123.28]
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                }
+                return HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = callContext()
+                )
+            }
+        })
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-17T16:00:00Z"), ZoneOffset.UTC)
+        client.use {
+            val service = TwseStockHistoryService(it, mockDao, fixedClock)
+            val points = service.fetchHistory("NVDA", 1, "US") { _, _ -> }
+            assertEquals(listOf("api.nasdaq.com", "query1.finance.yahoo.com"), requestedHosts)
+            assertEquals(
+                listOf(
+                    StockHistoryPoint("2026-12-03", 150.57),
+                    StockHistoryPoint("2026-12-16", 123.28)
+                ),
+                points
+            )
+        }
+    }
+
+    @Test
+    fun fetchUsHistoryUsesPreferredYahooSourceDirectlyAndRepairsTruncatedPriorMonth() = runBlocking {
+        val storedPrices = mutableMapOf(
+            "2026-11-17" to StockHistoryPrice("NVDA", "2026-11-17", 155.46, "US"),
+            "2026-12-03" to StockHistoryPrice("NVDA", "2026-12-03", 150.57, "US")
+        )
+        val repairDao = object : StockDao by mockDao {
+            override suspend fun getStockByCode(code: String, market: String): Stock? =
+                Stock(name = "NVIDIA", code = "NVDA", market = "US", stockType = "STOCK")
+
+            override suspend fun getHistoryPricesForMonth(
+                stockCode: String,
+                market: String,
+                monthPrefix: String
+            ): List<StockHistoryPrice> = storedPrices.values
+                .filter { it.date.startsWith(monthPrefix) }
+                .sortedBy { it.date }
+
+            override suspend fun insertHistoryPrices(prices: List<StockHistoryPrice>) {
+                prices.forEach { storedPrices[it.date] = it }
+            }
+        }
+        val requestedHosts = mutableListOf<String>()
+        var requestedPeriod1: Long? = null
+        val client = HttpClient(object : HttpClientEngineBase("us-history-yahoo-primary-test") {
+            override val config = HttpClientEngineConfig()
+
+            @OptIn(io.ktor.utils.io.InternalAPI::class)
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                requestedHosts += data.url.host
+                requestedPeriod1 = data.url.parameters["period1"]?.toLongOrNull()
+                val body = """
+                    {
+                      "chart": {
+                        "result": [
+                          {
+                            "meta": {"exchangeTimezoneName": "America/New_York"},
+                            "timestamp": [1794580200, 1796308200, 1797431400],
+                            "indicators": {
+                              "quote": [
+                                {
+                                  "close": [162.85, 150.57, 123.28]
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                """.trimIndent()
+                return HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = callContext()
+                )
+            }
+        })
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-17T16:00:00Z"), ZoneOffset.UTC)
+        client.use {
+            val service = TwseStockHistoryService(
+                client = it,
+                stockDao = repairDao,
+                clock = fixedClock,
+                preferredUsSourceProvider = { "Yahoo" }
+            )
+            val points = service.fetchHistory("NVDA", 1, "US") { _, _ -> }
+            assertEquals(listOf("query1.finance.yahoo.com"), requestedHosts)
+            val nov1StartEpoch = java.time.LocalDate.of(2026, 11, 1)
+                .atStartOfDay(java.time.ZoneId.of("America/New_York"))
+                .toEpochSecond()
+            assertEquals(nov1StartEpoch, requestedPeriod1)
+            assertEquals(
+                listOf(
+                    StockHistoryPoint("2026-11-13", 162.85),
+                    StockHistoryPoint("2026-11-17", 155.46),
+                    StockHistoryPoint("2026-12-03", 150.57),
+                    StockHistoryPoint("2026-12-16", 123.28)
+                ),
+                points
+            )
+        }
+    }
 }

@@ -1,8 +1,7 @@
 package com.rsps1008.stockify.data
 
+import android.content.Context
 import android.util.Log
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import kotlinx.coroutines.Dispatchers
@@ -22,15 +21,16 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-class NasdaqStockInfoFetcher : StockInfoFetcher {
+class NasdaqStockInfoFetcher(
+    applicationContext: Context? = null
+) : StockInfoFetcher {
 
     private val fetchSemaphore = Semaphore(permits = 3)
 
-    private val client = HttpClient(CIO) {
-        engine {
-            requestTimeout = 5000
-        }
-    }
+    private val client = CronetHttpClientFactory.createHttpClient(
+        applicationContext = applicationContext,
+        timeoutMillis = 5_000L
+    )
 
     override fun isMarketOpen(): Boolean {
         val newYorkZone = ZoneId.of("America/New_York")
