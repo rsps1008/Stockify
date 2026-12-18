@@ -91,7 +91,7 @@ internal fun mergeHistoryPointsPreferLatest(
 internal fun isUsHistorySeriesMissingOrStale(
     points: List<StockHistoryPoint>,
     latestChartDateStr: String,
-    maxTradingGapDays: Long = 4L
+    maxTradingGapDays: Long = 0L
 ): Boolean {
     if (points.isEmpty()) return true
     val latestPointDate = points.maxOfOrNull { it.date } ?: return true
@@ -142,7 +142,7 @@ class TwseStockHistoryService(
 
     companion object {
         private const val TAG = "TwseStockHistoryService"
-        private const val MAX_STALE_TRADING_GAP_DAYS = 4L
+        private const val MAX_STALE_TRADING_GAP_DAYS = 0L
         private val US_ZONE_ID: ZoneId = ZoneId.of("America/New_York")
     }
 

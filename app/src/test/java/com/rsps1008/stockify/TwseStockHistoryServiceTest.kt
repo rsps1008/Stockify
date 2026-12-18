@@ -380,4 +380,72 @@ class TwseStockHistoryServiceTest {
             )
         }
     }
+
+    @Test
+    fun fetchUsHistoryFallsBackToYahooWhenNasdaqLagsByOneDayAfterMarketClose() = runBlocking {
+        val requestedHosts = mutableListOf<String>()
+        val client = HttpClient(object : HttpClientEngineBase("us-history-one-day-lag-test") {
+            override val config = HttpClientEngineConfig()
+
+            @OptIn(io.ktor.utils.io.InternalAPI::class)
+            override suspend fun execute(data: HttpRequestData): HttpResponseData {
+                requestedHosts += data.url.host
+                val body = if (data.url.host == "api.nasdaq.com") {
+                    """
+                    {
+                      "data": {
+                        "tradesTable": {
+                          "rows": [
+                            {"date": "12/16/2026", "close": "$454.45"}
+                          ]
+                        }
+                      }
+                    }
+                    """.trimIndent()
+                } else {
+                    """
+                    {
+                      "chart": {
+                        "result": [
+                          {
+                            "meta": {"exchangeTimezoneName": "America/New_York"},
+                            "timestamp": [1797431400, 1797517800],
+                            "indicators": {
+                              "quote": [
+                                {
+                                  "close": [454.45, 507.18]
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                }
+                return HttpResponseData(
+                    statusCode = HttpStatusCode.OK,
+                    requestTime = GMTDate(),
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    version = HttpProtocolVersion.HTTP_1_1,
+                    body = ByteReadChannel(body),
+                    callContext = callContext()
+                )
+            }
+        })
+        // 2026-12-18 08:10 Taipei = 2026-12-18 00:10Z = 2026-12-17 19:10 EST (after US close)
+        val fixedClock = Clock.fixed(Instant.parse("2026-12-18T00:10:00Z"), ZoneOffset.UTC)
+        client.use {
+            val service = TwseStockHistoryService(it, mockDao, fixedClock)
+            val points = service.fetchHistory("AMD", 1, "US") { _, _ -> }
+            assertEquals(listOf("api.nasdaq.com", "query1.finance.yahoo.com"), requestedHosts)
+            assertEquals(
+                listOf(
+                    StockHistoryPoint("2026-12-16", 454.45),
+                    StockHistoryPoint("2026-12-17", 507.18)
+                ),
+                points
+            )
+        }
+    }
 }
