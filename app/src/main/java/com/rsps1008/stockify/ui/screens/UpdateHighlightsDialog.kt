@@ -7,9 +7,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
-import androidx.compose.material.icons.filled.PieChart
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -26,7 +26,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-internal const val UPDATE_HIGHLIGHTS_VERSION = "1.8.0"
+internal const val UPDATE_HIGHLIGHTS_VERSION = "1.9.0"
 
 internal fun shouldShowUpdateHighlights(
     currentVersion: String,
@@ -64,19 +64,19 @@ fun UpdateHighlightsDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 UpdateHighlightCard(
-                    icon = Icons.Filled.SwapHoriz,
-                    title = "把股票紀錄搬到另一個帳戶",
-                    description = "在「管理帳戶」可一次搬所有股票紀錄，也可從個股明細只搬一檔。兩邊都有同一檔時，可以先看合併後的股數和成本。"
+                    icon = Icons.Filled.FilterList,
+                    title = "交易明細篩選更彈性",
+                    description = "在「交易明細」可選擇跟隨持股、全部或自訂多個帳戶，也能依本月、今年或自訂日期區間快速查看紀錄。"
                 )
                 UpdateHighlightCard(
-                    icon = Icons.Filled.AccountBalance,
-                    title = "把常用帳戶排到前面",
-                    description = "在「管理帳戶」按住帳戶左側的圖示拖動。備份帳戶時，也會記住這個順序。"
+                    icon = Icons.Filled.DateRange,
+                    title = "按年、月、日分組統計收支",
+                    description = "可切換逐筆或依年、月、日分組瀏覽交易，並自動統計買入金額、賣出金額與股息收入，收支狀況更清楚。"
                 )
                 UpdateHighlightCard(
-                    icon = Icons.Filled.PieChart,
-                    title = "點一下，切換市值和成本",
-                    description = "在個股明細點一下「持股市值/成本」，就能切換查看手上股票的市值和成本。"
+                    icon = Icons.Filled.EventAvailable,
+                    title = "提前納入未來日期的交易",
+                    description = "在「設定」開啟「納入未來日期的交易」後，尚未到期的排程交易也能先計入目前持股、資產、股息與損益。"
                 )
             }
         },
